@@ -1,0 +1,709 @@
+'use strict';
+
+/* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
+
+const STORE_KEY = 'saegim.v1';
+// 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
+const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
+const MAX_BOX = INTERVALS.length - 1;
+const MODES = [['read', '보기'], ['blank', '빈칸'], ['order', '순서'], ['initial', '첫 글자'], ['type', '입력']];
+// 단계별 기본 연습 방식. 직접 입력은 원하는 사람만 탭에서 고른다.
+const LADDER = ['read', 'blank', 'order', 'initial'];
+const SESSION_MAX = 10; // 한 번에 다시 보는 말씀 수
+const HINTS = {
+  read: '오늘은 소리 내어 두세 번 읽기만 해도 충분해요.',
+  blank: '빈칸의 말씀을 떠올린 뒤, 눌러서 확인하세요.',
+  order: '말씀 조각을 순서대로 눌러 이어 붙여 보세요.',
+  initial: '첫 글자만 보고 암송한 뒤, 눌러서 확인하세요.',
+  type: '띄어쓰기와 문장부호는 보지 않아요. 기억나는 만큼만 적어도 괜찮아요.',
+};
+const SKIP = /[\s\p{P}\p{S}]/u;
+
+// 처음 실행할 때 넣어 주는 예시 구절(개역한글). 가지고 계신 성경과 대조해 확인하세요.
+const SAMPLES = [
+  ['요한복음 3:16', '하나님이 세상을 이처럼 사랑하사 독생자를 주셨으니 이는 저를 믿는 자마다 멸망치 않고 영생을 얻게 하려 하심이니라'],
+  ['시편 23:1', '여호와는 나의 목자시니 내가 부족함이 없으리로다'],
+  ['빌립보서 4:13', '내게 능력 주시는 자 안에서 내가 모든 것을 할 수 있느니라'],
+  ['시편 119:105', '주의 말씀은 내 발에 등이요 내 길에 빛이니이다'],
+  ['마태복음 11:28', '수고하고 무거운 짐진 자들아 다 내게로 오라 내가 너희를 쉬게 하리라'],
+];
+
+/* ---------- 도우미 ---------- */
+
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function dstr(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+const today = () => dstr(new Date());
+function addDays(s, n) {
+  const [y, m, d] = s.split('-').map(Number);
+  return dstr(new Date(y, m - 1, d + n));
+}
+function prettyDate(s) {
+  const [, m, d] = s.split('-').map(Number);
+  return `${m}월 ${d}일`;
+}
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const tokens = (text) => text.trim().split(/\s+/);
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+let toastTimer = null;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+/* ---------- 저장 ---------- */
+
+// started: 처음 새기기 시작한 날. null이면 아직 열리지 않은 '기다리는 말씀'.
+function newVerse(ref, text) {
+  return { id: uid(), ref, text, box: 0, due: today(), added: today(), started: null, reviews: 0 };
+}
+
+function load() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const s = JSON.parse(raw);
+      if (s && Array.isArray(s.verses)) {
+        if (!Array.isArray(s.days)) s.days = [];
+        s.verses.forEach((v) => {
+          if (v.started === undefined) v.started = v.box > 0 || v.reviews > 0 ? (v.added || today()) : null;
+        });
+        return s;
+      }
+    }
+  } catch (e) { /* 손상된 데이터는 무시하고 새로 시작 */ }
+  return { verses: SAMPLES.map(([ref, text]) => newVerse(ref, text)), days: [] };
+}
+
+function save() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(S));
+  } catch (e) {
+    toast('저장하지 못했어요');
+  }
+}
+
+let S = load();
+const ui = { tab: 'today', session: null, form: null, detail: null, pendingImport: null, shareUrl: '' };
+
+const byId = (id) => S.verses.find((v) => v.id === id);
+// 오늘 다시 볼 말씀(이미 시작한 것 중 복습일이 된 것)
+const reviewDue = () => S.verses
+  .filter((v) => v.started && v.due <= today())
+  .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.box - b.box));
+const waiting = () => S.verses.filter((v) => !v.started);
+const startedToday = () => S.verses.some((v) => v.started === today());
+// 새 말씀은 하루에 하나만 열린다.
+const todaysNew = () => (startedToday() ? null : waiting()[0] || null);
+
+function markDay() {
+  const t = today();
+  if (!S.days.includes(t)) {
+    S.days.push(t);
+    if (S.days.length > 400) S.days = S.days.slice(-400);
+  }
+}
+
+// 이번 주(주일~토요일)에 새긴 날. 하루 빠져도 기록이 무너지지 않도록 주 단위로 센다.
+function weekInfo() {
+  const t = today();
+  const start = addDays(t, -new Date().getDay());
+  const set = new Set(S.days);
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(start, i);
+    days.push({ label: '일월화수목금토'[i], on: set.has(d), today: d === t });
+  }
+  return { days, count: days.filter((d) => d.on).length };
+}
+
+const isWhole = (v) => v.box >= MAX_BOX;
+function dots(box) {
+  let h = '<span class="dots">';
+  for (let i = 1; i <= MAX_BOX; i++) h += `<i class="${i <= box ? 'on' : ''}"></i>`;
+  return h + '</span>';
+}
+
+// 돌판: 단계가 오를수록 앞에서부터 글자가 새겨진다. fromBox를 주면 새로 새겨지는 부분이 움직인다.
+function tabletHtml(v, box, fromBox) {
+  const chars = [...v.text];
+  const total = chars.filter((c) => !/\s/.test(c)).length;
+  const upto = Math.round((total * box) / MAX_BOX);
+  const from = fromBox == null ? upto : Math.round((total * fromBox) / MAX_BOX);
+  const span = Math.max(1, upto - from);
+  let k = 0;
+  const body = chars.map((c) => {
+    if (/\s/.test(c)) return ' ';
+    const i = k++;
+    if (i < from) return `<span class="cut">${esc(c)}</span>`;
+    if (i < upto) return `<span class="cut new" style="animation-delay:${Math.round(((i - from) / span) * 900)}ms">${esc(c)}</span>`;
+    return `<span class="faint">${esc(c)}</span>`;
+  }).join('');
+  return `<div class="tablet${box >= MAX_BOX ? ' whole' : ''}"><div class="tref">${esc(v.ref)}</div><div class="ttext">${body}</div></div>`;
+}
+
+/* ---------- 암송 세션 ---------- */
+
+function startSession(ids, free) {
+  if (!ids.length) return;
+  ui.session = { queue: [...ids], free, done: 0, total: ids.length, finished: false, cur: null, reward: null };
+  startCard();
+  render();
+}
+
+function startCard(mode) {
+  const s = ui.session;
+  const v = byId(s.queue[0]);
+  if (!v) {
+    s.queue.shift();
+    if (s.queue.length) return startCard();
+    s.finished = true;
+    return;
+  }
+  if (!mode) mode = s.free ? 'order' : LADDER[Math.min(v.box, LADDER.length - 1)];
+  const toks = tokens(v.text);
+  const hidden = new Set();
+  let order = null;
+  if (mode === 'blank') {
+    const n = toks.length;
+    const ratio = v.box <= 1 ? 0.35 : 0.6;
+    const k = Math.min(n, Math.max(1, Math.round(n * ratio)));
+    shuffle([...Array(n).keys()]).slice(0, k).forEach((i) => hidden.add(i));
+  }
+  if (mode === 'order') {
+    // 긴 구절은 두세 어절씩 묶어 조각 수를 줄인다.
+    const size = toks.length > 20 ? 3 : toks.length > 10 ? 2 : 1;
+    const chunks = [];
+    for (let i = 0; i < toks.length; i += size) chunks.push(toks.slice(i, i + size).join(' '));
+    const cards = shuffle(chunks.map((_, i) => i));
+    if (chunks.length > 1 && cards.every((c, i) => c === i)) cards.reverse();
+    order = { chunks, cards, used: new Set(), placed: 0, wrong: -1, hint: false };
+  }
+  s.cur = { mode, hidden, revealed: new Set(), result: null, order };
+}
+
+function grade(pass) {
+  const s = ui.session;
+  const v = byId(s.queue[0]);
+  markDay();
+  let reward = null;
+  if (!s.free && v) {
+    if (!v.started) v.started = today();
+    if (pass) {
+      const from = v.box;
+      v.box = Math.min(v.box + 1, MAX_BOX);
+      v.due = addDays(today(), INTERVALS[v.box]);
+      v.reviews = (v.reviews || 0) + 1;
+      reward = { id: v.id, from };
+    } else {
+      // 한 단계만 내려가고, 이번 세션 끝에 한 번 더 본다.
+      if (v.box > 1) v.box -= 1;
+      v.due = today();
+    }
+  }
+  const id = s.queue.shift();
+  if (!pass && !s.free) s.queue.push(id);
+  else s.done++;
+  save();
+  if (reward) { s.reward = reward; render(); return; }
+  advance();
+}
+
+function advance() {
+  const s = ui.session;
+  s.reward = null;
+  if (s.queue.length) startCard();
+  else s.finished = true;
+  render();
+}
+
+// 글자 단위 비교(공백·문장부호 제외). 원문에서 빠뜨리거나 다르게 쓴 글자를 표시한다.
+function compare(orig, typed) {
+  const a = [...orig.normalize('NFC')];
+  const aIdx = [];
+  a.forEach((c, i) => { if (!SKIP.test(c)) aIdx.push(i); });
+  const A = aIdx.map((i) => a[i]);
+  const B = [...typed.normalize('NFC')].filter((c) => !SKIP.test(c));
+  const n = A.length, m = B.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const ok = new Set();
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { ok.add(aIdx[i]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+    else j++;
+  }
+  const score = n === 0 ? 0 : dp[0][0] / Math.max(n, m);
+  const html = a.map((c, k) => (ok.has(k) || SKIP.test(c) ? esc(c) : `<mark>${esc(c)}</mark>`)).join('');
+  return { score, html };
+}
+
+function maskedHtml(v, c) {
+  return tokens(v.text).map((t, i) => {
+    const hide = c.mode === 'initial' || c.hidden.has(i);
+    if (!hide) return `<span class="w">${esc(t)}</span>`;
+    if (c.revealed.has(i)) return `<span class="w shown">${esc(t)}</span>`;
+    const chars = [...t];
+    if (c.mode === 'initial') {
+      return `<button class="blank" data-act="reveal" data-i="${i}">${esc(chars[0])}${'·'.repeat(Math.max(0, chars.length - 1))}</button>`;
+    }
+    return `<button class="blank" data-act="reveal" data-i="${i}" style="min-width:${Math.max(1.5, chars.length)}em" aria-label="빈칸">&nbsp;</button>`;
+  }).join(' ');
+}
+
+function orderHtml(o) {
+  const done = o.placed >= o.chunks.length;
+  const built = o.chunks.slice(0, o.placed).map(esc).join(' ');
+  if (done) return `<div class="verse built">${built}</div><p class="hint">끝까지 이어 붙였어요.</p>`;
+  const hintCard = o.hint ? o.cards.find((c) => !o.used.has(c) && o.chunks[c] === o.chunks[o.placed]) : -1;
+  const chips = o.cards.filter((c) => !o.used.has(c)).map((c) =>
+    `<button class="chip${o.wrong === c ? ' wrong' : ''}${hintCard === c ? ' hinted' : ''}" data-act="pick" data-c="${c}">${esc(o.chunks[c])}</button>`).join('');
+  return `<div class="verse built">${built} <span class="caret"></span></div>
+    <div class="tray">${chips}</div><p class="hint">${HINTS.order}</p>`;
+}
+
+/* ---------- 화면 ---------- */
+
+function weekHtml(w) {
+  return `<div class="week">${w.days.map((d) =>
+    `<div class="day${d.on ? ' on' : ''}${d.today ? ' today' : ''}"><i></i><span>${d.label}</span></div>`).join('')}</div>`;
+}
+
+function viewToday() {
+  const w = weekInfo();
+  const rev = reviewDue();
+  const wait = waiting();
+  const nw = todaysNew();
+  const doneToday = S.days.includes(today());
+  const carving = S.verses.filter((v) => v.started && !isWhole(v)).length;
+  const whole = S.verses.filter(isWhole).length;
+  const todo = !!nw || rev.length > 0;
+  const freeBtn = S.verses.length ? '<button class="btn ghost" data-act="free-all">자유 연습</button>' : '';
+  const moreBtn = wait.length ? '<button class="btn" data-act="more">새 말씀 하나 더 열기</button>' : '';
+  let body;
+  if (!S.verses.length) {
+    body = `<div class="card"><h2>아직 말씀이 없어요</h2>
+      <p class="sub">새기고 싶은 말씀을 먼저 추가해 주세요.</p>
+      <button class="btn primary" data-act="add">구절 추가</button></div>`;
+  } else if (todo && !doneToday) {
+    body = `<div class="card"><h2>오늘의 새김</h2>
+      ${nw ? `<p class="plan"><b>새 말씀</b> ${esc(nw.ref)}</p>` : ''}
+      ${rev.length ? `<p class="plan"><b>다시 볼 말씀</b> ${Math.min(rev.length, SESSION_MAX)}개</p>` : ''}
+      <p class="sub">새 말씀은 하루에 하나만 열려요. 잠깐이면 충분해요.</p>
+      <button class="btn primary" data-act="start">시작하기</button></div>`;
+  } else if (todo) {
+    body = `<div class="card"><h2>오늘도 새겼어요</h2>
+      <p class="sub">남은 말씀 ${rev.length + (nw ? 1 : 0)}개는 지금 해도, 내일 해도 괜찮아요.</p>
+      <div class="stack"><button class="btn" data-act="start">이어서 하기</button>${freeBtn}</div></div>`;
+  } else if (doneToday) {
+    body = `<div class="card"><h2>오늘 새김을 마쳤어요</h2>
+      <p class="sub">내일 또 만나요. 더 하고 싶다면 아래에서 골라 보세요.</p>
+      <div class="stack">${moreBtn}${freeBtn}</div></div>`;
+  } else {
+    const next = S.verses.filter((v) => v.started).map((v) => v.due).sort()[0];
+    body = `<div class="card"><h2>오늘은 쉬어 가는 날</h2>
+      <p class="sub">${next ? `다음 말씀은 ${esc(prettyDate(next))}에 만나요.` : '새길 말씀을 추가해 보세요.'}</p>
+      <div class="stack">${moreBtn}${freeBtn}</div></div>`;
+  }
+  return `<h1>새김</h1><p class="sub">말씀을 마음판에 새기는 시간</p>
+    <div class="card weekcard"><div class="weekhead"><b>이번 주 ${w.count}일</b><span class="small">빠진 날이 있어도 괜찮아요</span></div>${weekHtml(w)}</div>
+    ${body}
+    <div class="stats">
+      <div class="stat"><b>${carving}</b><span>새기는 중</span></div>
+      <div class="stat"><b>${whole}</b><span>새긴 말씀</span></div>
+      <div class="stat"><b>${wait.length}</b><span>기다리는 말씀</span></div>
+    </div>`;
+}
+
+function verseItem(v) {
+  const t = today();
+  let meta;
+  if (!v.started) meta = '<span>기다리는 말씀</span><span></span>';
+  else if (isWhole(v)) meta = `<span>${dots(v.box)}새긴 말씀</span><span>${v.due <= t ? '오늘 다시 보기' : '다음 ' + esc(prettyDate(v.due))}</span>`;
+  else meta = `<span>${dots(v.box)}새기는 중</span><span>${v.due <= t ? '오늘 다시 보기' : '다음 ' + esc(prettyDate(v.due))}</span>`;
+  return `<button class="vitem" data-act="detail" data-id="${esc(v.id)}">
+      <div class="ref">${esc(v.ref)}</div>
+      <div class="txt">${esc(v.text)}</div>
+      <div class="meta">${meta}</div>
+    </button>`;
+}
+
+function viewVerses() {
+  const groups = [
+    ['새기는 중', S.verses.filter((v) => v.started && !isWhole(v))],
+    ['기다리는 말씀', waiting()],
+    ['새긴 말씀', S.verses.filter(isWhole)],
+  ];
+  const lists = groups.filter(([, list]) => list.length)
+    .map(([title, list]) => `<h3>${title} <span>${list.length}</span></h3>${list.map(verseItem).join('')}`).join('');
+  return `<h1>구절</h1><p class="sub">기다리는 말씀은 위에서부터 하루에 하나씩 열려요</p>
+    <div style="margin-top:14px"><button class="btn primary" data-act="add">+ 구절 추가</button></div>
+    ${lists || '<p class="sub" style="margin-top:20px">아직 추가한 구절이 없어요.</p>'}`;
+}
+
+function viewDetail() {
+  const v = byId(ui.detail);
+  let status;
+  if (!v.started) status = '아직 열리지 않은 말씀이에요. 차례가 되면 오늘의 새김에 나와요.';
+  else if (isWhole(v)) status = `온전히 새긴 말씀이에요. ${v.due <= today() ? '오늘' : esc(prettyDate(v.due)) + '에'} 다시 만나요.`;
+  else status = `${MAX_BOX}번 중 ${v.box}번 새겼어요. ${v.due <= today() ? '오늘' : esc(prettyDate(v.due)) + '에'} 다시 만나요.`;
+  return `<button class="back" data-act="back">‹ 구절</button>
+    ${tabletHtml(v, v.box)}
+    <p class="sub" style="text-align:center">${status}</p>
+    <div class="stack" style="margin-top:16px">
+      <button class="btn primary" data-act="free-one" data-id="${esc(v.id)}">연습하기</button>
+      <button class="btn" data-act="edit" data-id="${esc(v.id)}">수정</button>
+    </div>`;
+}
+
+function viewForm() {
+  const v = ui.form.id ? byId(ui.form.id) : null;
+  return `<h1>${v ? '구절 수정' : '구절 추가'}</h1>
+    <label for="f-ref">성경 구절 (예: 요한복음 3:16)</label>
+    <input type="text" id="f-ref" maxlength="60" value="${v ? esc(v.ref) : ''}" autocomplete="off">
+    <label for="f-text">말씀 본문</label>
+    <textarea id="f-text" maxlength="2000" placeholder="사용하시는 성경의 본문을 그대로 입력하세요">${v ? esc(v.text) : ''}</textarea>
+    <div class="row">
+      <button class="btn" data-act="cancel-form">취소</button>
+      <button class="btn primary" data-act="save-verse">저장</button>
+    </div>
+    ${v ? `<div style="margin-top:22px"><button class="btn ghost danger" data-act="delete" data-id="${esc(v.id)}">구절 삭제</button></div>` : ''}`;
+}
+
+function sessionTop(s, n) {
+  const pct = Math.round((s.done / s.total) * 100);
+  return `<div class="session-top">
+      <span class="sub">${n} / ${s.total}${s.free ? ' · 자유 연습' : ''}</span>
+      <button data-act="quit">그만하기</button>
+    </div>
+    <div class="bar"><i style="width:${pct}%"></i></div>`;
+}
+
+function viewReward() {
+  const s = ui.session;
+  const v = byId(s.reward.id);
+  const whole = isWhole(v);
+  const title = !whole ? '한 줄 더 새겨졌어요' : s.reward.from >= MAX_BOX ? '여전히 선명해요' : '온전히 새겨졌어요';
+  const sub = whole ? '새긴 말씀에 담아 두었어요. 한 달 뒤에 다시 만나요.' : `${esc(prettyDate(v.due))}에 다시 만나요.`;
+  return `${sessionTop(s, s.done)}
+    ${tabletHtml(v, v.box, s.reward.from)}
+    <div class="center" style="padding-top:14px"><div class="big">${title}</div><p class="sub">${sub}</p></div>
+    <button class="btn primary" data-act="next">${s.queue.length ? '다음' : '마치기'}</button>`;
+}
+
+function viewSession() {
+  const s = ui.session;
+  if (s.reward) return viewReward();
+  if (s.finished) {
+    return `<div class="center">
+        <div class="big">${s.free ? '연습을 마쳤어요' : '오늘 새김을 마쳤어요'}</div>
+        <p class="sub">말씀 ${s.done}개 · 이번 주 ${weekInfo().count}일째</p>
+      </div>
+      <button class="btn primary" data-act="quit">돌아가기</button>`;
+  }
+  const v = byId(s.queue[0]);
+  const c = s.cur;
+  const modes = MODES.map(([k, label]) => `<button data-act="mode" data-mode="${k}" class="${c.mode === k ? 'on' : ''}">${label}</button>`).join('');
+  let gradeBtns;
+  if (s.free) gradeBtns = '<div class="row"><button class="btn primary" data-act="pass">다음</button></div>';
+  else if (c.mode === 'read') gradeBtns = '<div class="row"><button class="btn primary" data-act="pass">읽었어요</button></div>';
+  else gradeBtns = '<div class="row"><button class="btn" data-act="fail">한 번 더 볼게요</button><button class="btn primary" data-act="pass">외웠어요</button></div>';
+
+  let body, foot;
+  if (c.mode === 'type') {
+    if (c.result) {
+      const perfect = c.result.score === 1;
+      body = `<div class="verse">${c.result.html}</div>
+        <p class="hint">${perfect ? '한 글자도 빠짐없이 새겼어요.' : '밑줄 친 곳만 한 번 더 볼까요?'}</p>`;
+      foot = `<div class="row"><button class="btn ghost" data-act="mode" data-mode="type">다시 적어 보기</button></div>${gradeBtns}`;
+    } else {
+      body = `<textarea id="typed" placeholder="말씀을 기억나는 대로 적어 보세요" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <p class="hint">${HINTS.type}</p>`;
+      foot = '<div class="row"><button class="btn primary" data-act="check">확인</button></div>';
+    }
+  } else if (c.mode === 'read') {
+    body = `<div class="verse">${esc(v.text)}</div><p class="hint">${HINTS.read}</p>`;
+    foot = gradeBtns;
+  } else if (c.mode === 'order') {
+    const done = c.order.placed >= c.order.chunks.length;
+    body = orderHtml(c.order);
+    foot = done || s.free
+      ? (done ? '' : '<div class="row"><button class="btn ghost" data-act="order-hint">힌트</button></div>') + gradeBtns
+      : '<div class="row"><button class="btn ghost" data-act="order-hint">힌트</button></div>';
+  } else {
+    body = `<div class="verse">${maskedHtml(v, c)}</div><p class="hint">${HINTS[c.mode]}</p>`;
+    foot = `<div class="row"><button class="btn ghost" data-act="reveal-all">모두 보기</button></div>${gradeBtns}`;
+  }
+
+  return `${sessionTop(s, s.done + 1)}
+    <div class="modes">${modes}</div>
+    <div class="card"><div class="vref">${esc(v.ref)}</div>${body}</div>
+    ${foot}`;
+}
+
+function viewShare() {
+  const list = S.verses.map((v) => `
+    <label class="check"><input type="checkbox" name="sh" value="${esc(v.id)}" checked><span>${esc(v.ref)}</span></label>`).join('');
+  return `<h1>나눔</h1><p class="sub">같은 말씀을 함께 새겨 보세요</p>
+    <div class="card"><h2>구절 묶음 보내기</h2>
+      ${list || '<p class="sub">공유할 구절이 없어요.</p>'}
+      ${list ? '<div style="margin-top:12px"><button class="btn primary" data-act="do-share">공유 링크 만들기</button></div>' : ''}
+      ${ui.shareUrl ? `<label for="share-url">링크 (길게 눌러 복사)</label><textarea id="share-url" readonly style="min-height:80px;font-size:13px">${esc(ui.shareUrl)}</textarea>` : ''}
+      <p class="small" style="margin-top:10px">구절 내용만 링크에 담겨요. 내 기록은 보내지 않아요.</p>
+    </div>
+    <div class="card"><h2>받은 링크로 가져오기</h2>
+      <p class="sub">링크를 눌러 열면 자동으로 가져와요. 안 될 때는 아래에 붙여 넣으세요.</p>
+      <input type="text" id="paste-url" placeholder="받은 링크 붙여넣기" autocomplete="off">
+      <div style="margin-top:10px"><button class="btn" data-act="do-import-paste">가져오기</button></div>
+    </div>
+    <div class="card"><h2>iPhone 홈 화면에 설치</h2>
+      <ol><li>Safari에서 이 페이지를 엽니다.</li><li>아래쪽 공유 버튼을 누릅니다.</li><li>‘홈 화면에 추가’를 고릅니다.</li></ol>
+      <p class="small" style="margin-top:10px">기록은 이 기기에만 저장돼요. 브라우저 데이터를 지우면 함께 사라져요.</p>
+    </div>`;
+}
+
+function viewImport() {
+  const p = ui.pendingImport;
+  const have = new Set(S.verses.map(dupKey));
+  const fresh = p.v.filter(([ref, text]) => !have.has(dupKey({ ref, text })));
+  const items = p.v.map(([ref, text]) => `<div class="vitem"><div class="ref">${esc(ref)}</div><div class="txt">${esc(text)}</div></div>`).join('');
+  return `<h1>구절 가져오기</h1>
+    <p class="sub">받은 구절 ${p.v.length}개 중 새 구절 ${fresh.length}개</p>
+    ${items}
+    <div class="row">
+      <button class="btn" data-act="cancel-import">취소</button>
+      ${fresh.length ? '<button class="btn primary" data-act="confirm-import">내 구절에 추가</button>' : ''}
+    </div>`;
+}
+
+function render(keepScroll) {
+  const full = !!ui.session || !!ui.pendingImport;
+  document.body.classList.toggle('in-session', full);
+  if (ui.detail && !byId(ui.detail)) ui.detail = null;
+  let html;
+  if (ui.pendingImport) html = viewImport();
+  else if (ui.session) html = viewSession();
+  else if (ui.tab === 'verses') html = ui.form ? viewForm() : ui.detail ? viewDetail() : viewVerses();
+  else if (ui.tab === 'share') html = viewShare();
+  else html = viewToday();
+  $('#view').innerHTML = html;
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  if (!keepScroll) window.scrollTo(0, 0);
+}
+
+/* ---------- 공유 링크 ---------- */
+
+const dupKey = (v) => v.ref.trim() + '|' + v.text.replace(/\s+/g, '');
+
+function b64u(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function unb64u(str) {
+  const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function encodePack(pack) {
+  const bytes = new TextEncoder().encode(JSON.stringify(pack));
+  if ('CompressionStream' in window) {
+    try {
+      const cs = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+      return 'z' + b64u(new Uint8Array(await new Response(cs).arrayBuffer()));
+    } catch (e) { /* 압축을 못 쓰면 그대로 보냄 */ }
+  }
+  return 'j' + b64u(bytes);
+}
+
+async function decodePack(data) {
+  const kind = data[0];
+  const bytes = unb64u(data.slice(1));
+  let json;
+  if (kind === 'z') {
+    if (!('DecompressionStream' in window)) throw new Error('unsupported');
+    const ds = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    json = await new Response(ds).text();
+  } else if (kind === 'j') {
+    json = new TextDecoder().decode(bytes);
+  } else {
+    throw new Error('bad');
+  }
+  const p = JSON.parse(json);
+  if (!p || !Array.isArray(p.v)) throw new Error('bad');
+  const v = p.v
+    .filter((x) => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'string' && x[1].trim())
+    .slice(0, 200)
+    .map((x) => [x[0].slice(0, 60).trim() || '구절', x[1].slice(0, 2000).trim()]);
+  if (!v.length) throw new Error('empty');
+  return { v };
+}
+
+async function openPack(data) {
+  try {
+    ui.pendingImport = await decodePack(data);
+  } catch (e) {
+    toast(e.message === 'unsupported' ? '이 브라우저에서는 열 수 없는 링크예요' : '공유 링크를 읽지 못했어요');
+  }
+  render();
+}
+
+function checkHash() {
+  const m = location.hash.match(/^#p=(.+)$/);
+  if (!m) return;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* file:// 등 */ }
+  openPack(m[1]);
+}
+
+async function doShare() {
+  const ids = [...document.querySelectorAll('input[name=sh]:checked')].map((el) => el.value);
+  if (!ids.length) return toast('공유할 구절을 골라 주세요');
+  const pack = { v: ids.map(byId).filter(Boolean).map((v) => [v.ref, v.text]) };
+  const url = location.origin + location.pathname + '#p=' + (await encodePack(pack));
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: '새김 암송 구절', text: `말씀 ${pack.v.length}개를 함께 새겨요`, url });
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+  }
+  ui.shareUrl = url;
+  render(true);
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('링크를 복사했어요');
+  } catch (e) {
+    toast('아래 링크를 길게 눌러 복사하세요');
+  }
+}
+
+/* ---------- 동작 ---------- */
+
+const ACTIONS = {
+  tab(el) { ui.tab = el.dataset.tab; ui.form = null; ui.detail = null; ui.shareUrl = ''; render(); },
+  start() {
+    const nw = todaysNew();
+    const ids = reviewDue().slice(0, SESSION_MAX).map((v) => v.id);
+    if (nw) ids.unshift(nw.id);
+    startSession(ids, false);
+  },
+  more() { const w = waiting(); if (w.length) startSession([w[0].id], false); },
+  'free-all'() {
+    const started = S.verses.filter((v) => v.started);
+    startSession(shuffle((started.length ? started : S.verses).map((v) => v.id)).slice(0, SESSION_MAX), true);
+  },
+  'free-one'(el) { startSession([el.dataset.id], true); },
+  quit() { ui.session = null; render(); },
+  next() { advance(); },
+  mode(el) { startCard(el.dataset.mode); render(); },
+  reveal(el) { ui.session.cur.revealed.add(Number(el.dataset.i)); render(true); },
+  'reveal-all'() {
+    const s = ui.session;
+    tokens(byId(s.queue[0]).text).forEach((_, i) => s.cur.revealed.add(i));
+    render(true);
+  },
+  pick(el) {
+    const o = ui.session.cur.order;
+    const c = Number(el.dataset.c);
+    if (o.chunks[c] === o.chunks[o.placed]) { o.used.add(c); o.placed++; o.wrong = -1; o.hint = false; }
+    else o.wrong = c;
+    render(true);
+  },
+  'order-hint'() { const o = ui.session.cur.order; o.hint = true; o.wrong = -1; render(true); },
+  check() {
+    const typed = $('#typed').value;
+    if (!typed.trim()) return toast('말씀을 적어 주세요');
+    const s = ui.session;
+    s.cur.result = compare(byId(s.queue[0]).text, typed);
+    render();
+  },
+  pass() { grade(true); },
+  fail() { grade(false); },
+  add() { ui.tab = 'verses'; ui.detail = null; ui.form = {}; render(); },
+  detail(el) { ui.detail = el.dataset.id; render(); },
+  back() { ui.detail = null; render(); },
+  edit(el) { ui.form = { id: el.dataset.id }; render(); },
+  'cancel-form'() { ui.form = null; render(); },
+  'save-verse'() {
+    const ref = $('#f-ref').value.trim();
+    const text = $('#f-text').value.replace(/\s+/g, ' ').trim();
+    if (!ref) return toast('성경 구절을 입력해 주세요');
+    if (!text) return toast('말씀 본문을 입력해 주세요');
+    const v = ui.form.id ? byId(ui.form.id) : null;
+    if (v) { v.ref = ref; v.text = text; }
+    else S.verses.push(newVerse(ref, text));
+    save();
+    ui.form = null;
+    render();
+    toast('저장했어요');
+  },
+  delete(el) {
+    const v = byId(el.dataset.id);
+    if (!v || !confirm(`‘${v.ref}’ 구절을 삭제할까요? 새긴 기록도 함께 지워져요.`)) return;
+    S.verses = S.verses.filter((x) => x.id !== v.id);
+    save();
+    ui.form = null;
+    ui.detail = null;
+    render();
+  },
+  'do-share'() { doShare(); },
+  'do-import-paste'() {
+    const m = $('#paste-url').value.trim().match(/#p=([A-Za-z0-9_-]+)/);
+    if (!m) return toast('새김 공유 링크가 아니에요');
+    openPack(m[1]);
+  },
+  'confirm-import'() {
+    const have = new Set(S.verses.map(dupKey));
+    let n = 0;
+    ui.pendingImport.v.forEach(([ref, text]) => {
+      const k = dupKey({ ref, text });
+      if (have.has(k)) return;
+      have.add(k);
+      S.verses.push(newVerse(ref, text));
+      n++;
+    });
+    save();
+    ui.pendingImport = null;
+    ui.tab = 'verses';
+    render();
+    toast(`구절 ${n}개를 추가했어요`);
+  },
+  'cancel-import'() { ui.pendingImport = null; render(); },
+};
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const fn = ACTIONS[el.dataset.act];
+  if (fn) fn(el);
+});
+
+window.addEventListener('hashchange', checkHash);
+
+render();
+checkHash();
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

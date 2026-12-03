@@ -1,0 +1,15 @@
+{
+  "name": "새김 — 말씀 암송",
+  "short_name": "새김",
+  "description": "말씀을 마음판에 새기는 암송 앱",
+  "lang": "ko",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#f6f1e7",
+  "theme_color": "#2f4a3a",
+  "icons": [
+    { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
