@@ -480,9 +480,15 @@ function viewShare() {
       <input type="text" id="paste-url" placeholder="받은 링크 붙여넣기" autocomplete="off">
       <div style="margin-top:10px"><button class="btn" data-act="do-import-paste">가져오기</button></div>
     </div>
-    <div class="card"><h2>iPhone 홈 화면에 설치</h2>
-      <ol><li>Safari에서 이 페이지를 엽니다.</li><li>아래쪽 공유 버튼을 누릅니다.</li><li>‘홈 화면에 추가’를 고릅니다.</li></ol>
-      <p class="small" style="margin-top:10px">기록은 이 기기에만 저장돼요. 브라우저 데이터를 지우면 함께 사라져요.</p>
+    <div class="card"><h2>휴대폰에 앱처럼 설치하기</h2>
+      <p class="sub">카카오톡에서 링크를 열었다면 먼저 오른쪽 아래(또는 위) 메뉴에서 ‘다른 브라우저로 열기’를 눌러 주세요.</p>
+      <h3 style="margin-top:14px">iPhone</h3>
+      <ol><li>Safari에서 이 페이지를 엽니다.</li><li>아래쪽 공유 버튼(네모에 화살표)을 누릅니다.</li><li>‘홈 화면에 추가’를 고릅니다.</li></ol>
+      <h3>안드로이드 (Chrome)</h3>
+      <ol><li>Chrome에서 이 페이지를 엽니다.</li><li>오른쪽 위 점 세 개(⋮) 메뉴를 누릅니다.</li><li>‘홈 화면에 추가’ 또는 ‘앱 설치’를 고릅니다.</li></ol>
+      <h3>안드로이드 (삼성 인터넷)</h3>
+      <ol><li>삼성 인터넷에서 이 페이지를 엽니다.</li><li>아래쪽 줄 세 개(≡) 메뉴를 누릅니다.</li><li>‘현재 페이지 추가’ → ‘홈 화면’을 고릅니다.</li></ol>
+      <p class="small" style="margin-top:12px">설치한 뒤에는 홈 화면의 ‘새김’ 아이콘으로 열어 주세요. 기록은 이 기기에만 저장되고, 브라우저 데이터를 지우면 함께 사라져요.</p>
     </div>`;
 }
 

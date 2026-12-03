@@ -314,3 +314,5 @@ h3 span { font-weight: 400; }
 }
 .pickbar span { flex: 1; font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pickbar .btn { width: auto; padding: 11px 22px; }
+
+.card h3 { margin: 16px 0 6px; }
