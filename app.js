@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '8'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '9'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -312,12 +312,33 @@ function compare(orig, typed) {
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
-const followText = (f) => `${f.typed} ${f.spoken} ${f.interim}`;
 const readGated = (s) => !s.free && s.steps[0] === 'read' && !s.readDone;
 
-function followHtml(v, f) {
-  const r = matchChars(v.text, followText(f));
-  return r.a.map((c, k) => (SKIP.test(c) ? esc(c) : `<span data-k="${k}"${r.ok.has(k) ? ' class="on"' : ''}>${esc(c)}</span>`)).join('');
+// 말씀 위에 바로 적는다: 적은 글자가 흐린 말씀 자리에 그대로 놓인다(띄어쓰기·문장부호는 알아서 건너뜀).
+// 소리 내어 읽은 부분은 알아들은 글자만 채워진다.
+function followState(text, f) {
+  const a = [...text.normalize('NFC')];
+  const T = [...f.typed.normalize('NFC')].filter((c) => !SKIP.test(c));
+  const heard = `${f.spoken} ${f.interim}`.trim();
+  const spoken = heard ? matchChars(text, heard).ok : new Set();
+  let j = 0, n = 0, filled = 0, caret = false, html = '';
+  a.forEach((c, k) => {
+    if (SKIP.test(c)) { html += esc(c); return; }
+    n++;
+    if (j === T.length && !caret) { html += '<i class="fcaret"></i>'; caret = true; }
+    if (j < T.length) {
+      const t = T[j];
+      if (t === c) { html += `<span class="on">${esc(c)}</span>`; filled++; }
+      else if (j === T.length - 1) html += `<span class="ing">${esc(t)}</span>`; // 아직 조합 중일 수 있는 마지막 글자
+      else html += `<span class="bad">${esc(t)}</span>`;
+      j++;
+    } else if (spoken.has(k)) { html += `<span class="on">${esc(c)}</span>`; filled++; }
+    else html += `<span>${esc(c)}</span>`;
+  });
+  if (!caret) html += '<i class="fcaret"></i>';
+  // 적어서 채울 때는 전부, 소리 내어 읽을 때는 인식 오차를 감안해 90% 이상이면 다 채운 것으로 본다.
+  const done = n > 0 && (filled === n || (heard !== '' && filled >= Math.ceil(n * 0.9)));
+  return { html, done };
 }
 
 function followHint(f) {
@@ -327,7 +348,7 @@ function followHint(f) {
     return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요.';
   }
   const gate = ui.session && readGated(ui.session) ? ' 끝까지 채우면 다음으로 넘어가요.' : '';
-  return (SR ? '따라 적거나, 마이크를 누르고 소리 내어 읽으면 말씀이 채워져요.' : '말씀을 보며 따라 적으면 글자가 채워져요.') + gate;
+  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요.' : '말씀을 눌러 그 위에 따라 적어 보세요.') + gate;
 }
 
 // 입력할 때마다 화면 전체를 다시 그리지 않고(한글 조합이 끊기지 않도록) 글자 색만 바꾼다.
@@ -338,11 +359,9 @@ function updateFollow() {
   const f = s.cur.follow;
   const input = $('#follow-in');
   if (input) f.typed = input.value;
-  const r = matchChars(byId(s.queue[0]).text, followText(f));
-  box.querySelectorAll('span[data-k]').forEach((el) => el.classList.toggle('on', r.ok.has(Number(el.dataset.k))));
-  // 적어서 채울 때는 전부, 소리 내어 읽을 때는 인식 오차를 감안해 90% 이상이면 다 채운 것으로 본다.
-  const spoke = `${f.spoken} ${f.interim}`.trim() !== '';
-  f.done = r.n > 0 && (r.ok.size === r.n || (spoke && r.ok.size >= Math.ceil(r.n * 0.9)));
+  const r = followState(byId(s.queue[0]).text, f);
+  box.innerHTML = r.html;
+  f.done = r.done;
   const nextBtn = $('#read-next');
   if (nextBtn && nextBtn.dataset.gate) nextBtn.disabled = !f.done;
   box.classList.toggle('done', f.done);
@@ -590,12 +609,14 @@ function viewSession() {
     }
   } else if (c.mode === 'read') {
     const f = c.follow;
-    body = `<div class="verse follow${f.done ? ' done' : ''}" id="follow">${followHtml(v, f)}</div>
-      <div class="followrow">
-        <textarea id="follow-in" rows="2" placeholder="말씀을 보며 따라 적어 보세요" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">${esc(f.typed)}</textarea>
-        ${SR ? `<button class="mic${rec ? ' on' : ''}" id="mic" data-act="mic" aria-label="소리 내어 읽기"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>` : ''}
+    body = `<div class="followwrap">
+        <div class="verse follow${f.done ? ' done' : ''}" id="follow">${followState(v.text, f).html}</div>
+        <textarea id="follow-in" aria-label="말씀 따라 적기" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">${esc(f.typed)}</textarea>
       </div>
-      <p class="hint" id="follow-hint">${esc(followHint(f))}</p>`;
+      <div class="followfoot">
+        <p class="hint" id="follow-hint">${esc(followHint(f))}</p>
+        ${SR ? `<button class="mic${rec ? ' on' : ''}" id="mic" data-act="mic" aria-label="소리 내어 읽기"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>` : ''}
+      </div>`;
     foot = gradeBtns;
   } else if (c.mode === 'order') {
     const done = c.order.placed >= c.order.chunks.length;

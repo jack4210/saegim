@@ -356,3 +356,24 @@ h3 span { font-weight: 400; }
 @media (prefers-reduced-motion: reduce) { .mic.on { animation: none; } }
 
 .btn:disabled { opacity: .4; cursor: default; }
+
+/* 보기: 말씀 위에 바로 적기. 입력칸은 말씀 위에 투명하게 겹쳐 둔다. */
+.followwrap { position: relative; border-radius: 10px; }
+.followwrap textarea {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0;
+  opacity: 0; border: 0; padding: 0; margin: 0; resize: none; background: transparent; color: transparent; caret-color: transparent;
+  font-size: 16px; overflow: hidden;
+}
+.followwrap textarea:focus { outline: none; }
+.verse.follow span.ing { color: var(--ink); opacity: 1; border-bottom: 2px dotted var(--muted); }
+.verse.follow span.bad { color: var(--warm); opacity: 1; font-weight: 700; text-decoration: underline wavy; text-underline-offset: 4px; }
+.fcaret { display: none; width: 2px; height: 1.05em; margin: 0 1px; background: var(--accent); vertical-align: -0.15em; animation: blink 1s steps(2) infinite; }
+.followwrap:focus-within .fcaret { display: inline-block; }
+.followfoot { display: flex; align-items: flex-end; gap: 10px; margin-top: 12px; }
+.followfoot .hint { flex: 1; margin: 0; }
+.followfoot .mic {
+  flex: none; width: 36px; height: 36px; border: 0; border-radius: 50%; background: none; color: var(--muted);
+  display: flex; align-items: center; justify-content: center; padding: 0;
+}
+.followfoot .mic.on { background: var(--accent); color: var(--accent-ink); }
+@media (prefers-reduced-motion: reduce) { .fcaret { animation: none; } }
