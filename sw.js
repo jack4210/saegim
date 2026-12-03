@@ -1,5 +1,5 @@
 // 오프라인에서도 열리도록 앱 파일을 캐시한다. 온라인일 때는 항상 최신 파일을 받아 캐시를 갱신한다.
-const CACHE = 'saegim-v6';
+const CACHE = 'saegim-v8';
 const ASSETS = ['./', 'index.html', 'style.css', 'books.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -17,7 +17,8 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    // 브라우저가 붙잡고 있는 예전 파일 대신 서버에 새 파일이 있는지 매번 확인한다.
+    fetch(e.request.url, { cache: 'no-cache' })
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));

@@ -3,6 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
+const APP_VERSION = '8'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -191,6 +192,7 @@ function startCard() {
   s.steps = stepsFor(v, s.free);
   s.step = 0;
   s.peek = false;
+  s.readDone = false;
   setMode(s.steps[0]);
 }
 
@@ -218,6 +220,10 @@ function nextStep() {
   const s = ui.session;
   const v = byId(s.queue[0]);
   if (s.free) return grade(true);
+  if (s.cur.mode === 'read' && readGated(s)) {
+    if (!s.cur.follow.done) return toast('말씀을 끝까지 채워 주세요');
+    s.readDone = true;
+  }
   const at = s.steps.indexOf(s.cur.mode);
   // 직접 입력으로 확인했으면 남은 단계를 건너뛴다. 잠깐 보기만 한 경우는 하던 단계로 돌아간다.
   const next = s.cur.mode === 'type' ? s.steps.length : at >= 0 ? at + 1 : s.step;
@@ -307,6 +313,7 @@ function compare(orig, typed) {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
 const followText = (f) => `${f.typed} ${f.spoken} ${f.interim}`;
+const readGated = (s) => !s.free && s.steps[0] === 'read' && !s.readDone;
 
 function followHtml(v, f) {
   const r = matchChars(v.text, followText(f));
@@ -319,7 +326,8 @@ function followHint(f) {
     const heard = `${f.spoken} ${f.interim}`.trim();
     return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요.';
   }
-  return SR ? '따라 적거나, 마이크를 누르고 소리 내어 읽으면 말씀이 채워져요.' : '말씀을 보며 따라 적으면 글자가 채워져요.';
+  const gate = ui.session && readGated(ui.session) ? ' 끝까지 채우면 다음으로 넘어가요.' : '';
+  return (SR ? '따라 적거나, 마이크를 누르고 소리 내어 읽으면 말씀이 채워져요.' : '말씀을 보며 따라 적으면 글자가 채워져요.') + gate;
 }
 
 // 입력할 때마다 화면 전체를 다시 그리지 않고(한글 조합이 끊기지 않도록) 글자 색만 바꾼다.
@@ -332,7 +340,11 @@ function updateFollow() {
   if (input) f.typed = input.value;
   const r = matchChars(byId(s.queue[0]).text, followText(f));
   box.querySelectorAll('span[data-k]').forEach((el) => el.classList.toggle('on', r.ok.has(Number(el.dataset.k))));
-  f.done = r.n > 0 && r.ok.size >= Math.ceil(r.n * 0.9);
+  // 적어서 채울 때는 전부, 소리 내어 읽을 때는 인식 오차를 감안해 90% 이상이면 다 채운 것으로 본다.
+  const spoke = `${f.spoken} ${f.interim}`.trim() !== '';
+  f.done = r.n > 0 && (r.ok.size === r.n || (spoke && r.ok.size >= Math.ceil(r.n * 0.9)));
+  const nextBtn = $('#read-next');
+  if (nextBtn && nextBtn.dataset.gate) nextBtn.disabled = !f.done;
   box.classList.toggle('done', f.done);
   const hint = $('#follow-hint');
   if (hint) hint.textContent = followHint(f);
@@ -561,7 +573,7 @@ function viewSession() {
   const stepLabel = !s.free && at >= 0 && s.steps.length > 1 ? `<span class="stepno">${at + 1} / ${s.steps.length} 단계</span>` : '';
   let gradeBtns;
   if (s.free) gradeBtns = '<div class="row"><button class="btn primary" data-act="pass">다음</button></div>';
-  else if (c.mode === 'read') gradeBtns = `<div class="row"><button class="btn primary" data-act="pass">${at >= 0 ? '읽었어요' : '다시 해 볼게요'}</button></div>`;
+  else if (c.mode === 'read') gradeBtns = `<div class="row"><button class="btn primary" id="read-next" data-act="pass"${readGated(s) ? ' data-gate="1"' : ''}${readGated(s) && !c.follow.done ? ' disabled' : ''}>${at >= 0 ? '읽었어요' : '다시 해 볼게요'}</button></div>`;
   else gradeBtns = `<div class="row"><button class="btn" data-act="fail">한 번 더 볼게요</button><button class="btn primary" data-act="pass">${last ? '외웠어요' : '다음 단계'}</button></div>`;
 
   let body, foot;
@@ -626,7 +638,8 @@ function viewShare() {
       <h3>안드로이드 (삼성 인터넷)</h3>
       <ol><li>삼성 인터넷에서 이 페이지를 엽니다.</li><li>아래쪽 줄 세 개(≡) 메뉴를 누릅니다.</li><li>‘현재 페이지 추가’ → ‘홈 화면’을 고릅니다.</li></ol>
       <p class="small" style="margin-top:12px">설치한 뒤에는 홈 화면의 ‘새김’ 아이콘으로 열어 주세요. 기록은 이 기기에만 저장되고, 브라우저 데이터를 지우면 함께 사라져요.</p>
-    </div>`;
+    </div>
+    <p class="small" style="text-align:center">새김 버전 ${APP_VERSION}</p>`;
 }
 
 function viewImport() {
@@ -768,6 +781,7 @@ const ACTIONS = {
   next() { advance(); },
   mode(el) {
     const s = ui.session;
+    if (readGated(s) && el.dataset.mode !== 'read') return toast('먼저 말씀을 끝까지 채워 주세요');
     const i = s.steps.indexOf(el.dataset.mode);
     if (i >= 0) s.step = i;
     setMode(el.dataset.mode);
@@ -1093,5 +1107,21 @@ render();
 checkHash();
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // 새 버전이 준비되면 화면을 한 번 새로 고친다(암송 중에는 방해하지 않는다).
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded || ui.session) return;
+    reloaded = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then((reg) => {
+      reg.update().catch(() => {});
+      // 앱을 다시 화면에 띄울 때마다 새 버전이 있는지 확인한다.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') reg.update().catch(() => {});
+      });
+    })
+    .catch(() => {});
 }

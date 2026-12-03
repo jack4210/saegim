@@ -354,3 +354,5 @@ h3 span { font-weight: 400; }
 .mic.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 6px var(--soft); } }
 @media (prefers-reduced-motion: reduce) { .mic.on { animation: none; } }
+
+.btn:disabled { opacity: .4; cursor: default; }
