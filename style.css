@@ -316,3 +316,19 @@ h3 span { font-weight: 400; }
 .pickbar .btn { width: auto; padding: 11px 22px; }
 
 .card h3 { margin: 16px 0 6px; }
+
+/* 단계 표시, 탭 6개 */
+.modes button { font-size: 13px; padding: 8px 0; white-space: nowrap; }
+.stepno { float: right; font-size: 12px; font-weight: 400; color: var(--muted); line-height: 27px; }
+
+/* 첫 글자: 첫 글자는 또렷하게, 뒷말은 글자 수만큼 가림막으로 */
+.verse .blank.ini {
+  display: inline-flex; align-items: flex-end; gap: 2px;
+  background: none; border: 0; border-radius: 0; padding: 0; margin: 0;
+  letter-spacing: 0; color: var(--ink);
+}
+.verse .blank.ini b { font-weight: 700; line-height: 1.5; }
+.verse .blank.ini i {
+  display: block; height: 1.2em; margin-bottom: .12em;
+  background: var(--soft); border-bottom: 2px solid var(--accent); border-radius: 5px 5px 0 0;
+}

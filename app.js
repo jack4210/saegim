@@ -6,15 +6,23 @@ const STORE_KEY = 'saegim.v1';
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
-const MODES = [['read', '보기'], ['blank', '빈칸'], ['order', '순서'], ['initial', '첫 글자'], ['type', '입력']];
-// 단계별 기본 연습 방식. 직접 입력은 원하는 사람만 탭에서 고른다.
-const LADDER = ['read', 'blank', 'order', 'initial'];
+const MODES = [['read', '보기'], ['blank', '빈칸 1'], ['blank2', '빈칸 2'], ['order', '순서'], ['initial', '첫 글자'], ['type', '입력']];
+// 하루 한 말씀: 새 말씀은 그날 모든 단계를 거쳐 끝까지 외운다. 다시 볼 때는 익숙해질수록 단계가 줄어든다.
+// 직접 입력은 원하는 사람만 탭에서 고른다.
+function stepsFor(v, free) {
+  if (free) return ['order'];
+  if (v.box <= 0) return ['read', 'blank', 'blank2', 'order', 'initial'];
+  if (v.box === 1) return ['blank', 'blank2', 'initial'];
+  if (v.box === 2) return ['order', 'initial'];
+  return ['initial'];
+}
 const SESSION_MAX = 10; // 한 번에 다시 보는 말씀 수
 const HINTS = {
-  read: '오늘은 소리 내어 두세 번 읽기만 해도 충분해요.',
-  blank: '빈칸의 말씀을 떠올린 뒤, 눌러서 확인하세요.',
+  read: '소리 내어 두세 번 읽고 시작해요.',
+  blank: '가려진 말씀을 떠올린 뒤, 눌러서 확인하세요.',
+  blank2: '이번에는 아까 보였던 말씀이 가려졌어요. 떠올린 뒤 눌러서 확인하세요.',
   order: '말씀 조각을 순서대로 눌러 이어 붙여 보세요.',
-  initial: '첫 글자만 보고 암송한 뒤, 눌러서 확인하세요.',
+  initial: '첫 글자를 보고 가려진 뒷말을 떠올린 뒤, 눌러서 확인하세요.',
   type: '띄어쓰기와 문장부호는 보지 않아요. 기억나는 만큼만 적어도 괜찮아요.',
 };
 const SKIP = /[\s\p{P}\p{S}]/u;
@@ -159,12 +167,13 @@ function tabletHtml(v, box, fromBox) {
 
 function startSession(ids, free) {
   if (!ids.length) return;
-  ui.session = { queue: [...ids], free, done: 0, total: ids.length, finished: false, cur: null, reward: null };
+  ui.session = { queue: [...ids], free, done: 0, total: ids.length, finished: false, cur: null, reward: null,
+    steps: [], step: 0, split: null, peek: false, dropped: new Set() };
   startCard();
   render();
 }
 
-function startCard(mode) {
+function startCard() {
   const s = ui.session;
   const v = byId(s.queue[0]);
   if (!v) {
@@ -173,16 +182,25 @@ function startCard(mode) {
     s.finished = true;
     return;
   }
-  if (!mode) mode = s.free ? 'order' : LADDER[Math.min(v.box, LADDER.length - 1)];
-  const toks = tokens(v.text);
-  const hidden = new Set();
+  // 빈칸 1과 빈칸 2는 서로 반대쪽을 가린다.
+  const n = tokens(v.text).length;
+  const idx = shuffle([...Array(n).keys()]);
+  const a = new Set(idx.slice(0, Math.ceil(n / 2)));
+  const b = n < 2 ? a : new Set(idx.slice(Math.ceil(n / 2)));
+  s.split = { a, b };
+  s.steps = stepsFor(v, s.free);
+  s.step = 0;
+  s.peek = false;
+  setMode(s.steps[0]);
+}
+
+function setMode(mode) {
+  const s = ui.session;
+  const toks = tokens(byId(s.queue[0]).text);
+  let hidden = new Set();
   let order = null;
-  if (mode === 'blank') {
-    const n = toks.length;
-    const ratio = v.box <= 1 ? 0.35 : 0.6;
-    const k = Math.min(n, Math.max(1, Math.round(n * ratio)));
-    shuffle([...Array(n).keys()]).slice(0, k).forEach((i) => hidden.add(i));
-  }
+  if (mode === 'blank') hidden = s.split.a;
+  if (mode === 'blank2') hidden = s.split.b;
   if (mode === 'order') {
     // 긴 구절은 두세 어절씩 묶어 조각 수를 줄인다.
     const size = toks.length > 20 ? 3 : toks.length > 10 ? 2 : 1;
@@ -193,6 +211,28 @@ function startCard(mode) {
     order = { chunks, cards, used: new Set(), placed: 0, wrong: -1, hint: false };
   }
   s.cur = { mode, hidden, revealed: new Set(), result: null, order };
+}
+
+// 지금 단계를 마쳤을 때: 다음 단계로 가거나, 마지막이면 이 말씀을 마친다.
+function nextStep() {
+  const s = ui.session;
+  const v = byId(s.queue[0]);
+  if (s.free) return grade(true);
+  const at = s.steps.indexOf(s.cur.mode);
+  // 직접 입력으로 확인했으면 남은 단계를 건너뛴다. 잠깐 보기만 한 경우는 하던 단계로 돌아간다.
+  const next = s.cur.mode === 'type' ? s.steps.length : at >= 0 ? at + 1 : s.step;
+  if (next >= s.steps.length) return grade(!(s.peek && v.box > 0));
+  s.step = next;
+  setMode(s.steps[next]);
+  render();
+}
+
+// '한 번 더 볼게요': 말씀을 다시 보여 준다. 새 말씀은 처음 단계부터, 복습은 하던 단계부터 이어 간다.
+function peek() {
+  const s = ui.session;
+  s.peek = true;
+  setMode('read');
+  render();
 }
 
 function grade(pass) {
@@ -209,8 +249,8 @@ function grade(pass) {
       v.reviews = (v.reviews || 0) + 1;
       reward = { id: v.id, from };
     } else {
-      // 한 단계만 내려가고, 이번 세션 끝에 한 번 더 본다.
-      if (v.box > 1) v.box -= 1;
+      // 한 단계만 내려가고(한 번만), 이번 세션 끝에 한 번 더 본다.
+      if (v.box > 1 && !s.dropped.has(v.id)) { v.box -= 1; s.dropped.add(v.id); }
       v.due = today();
     }
   }
@@ -258,12 +298,13 @@ function compare(orig, typed) {
 
 function maskedHtml(v, c) {
   return tokens(v.text).map((t, i) => {
-    const hide = c.mode === 'initial' || c.hidden.has(i);
+    const chars = [...t];
+    // 첫 글자 연습: 한 글자짜리 말은 가릴 것이 없어 그대로 보여 준다.
+    const hide = c.mode === 'initial' ? chars.length > 1 : c.hidden.has(i);
     if (!hide) return `<span class="w">${esc(t)}</span>`;
     if (c.revealed.has(i)) return `<span class="w shown">${esc(t)}</span>`;
-    const chars = [...t];
     if (c.mode === 'initial') {
-      return `<button class="blank" data-act="reveal" data-i="${i}">${esc(chars[0])}${'·'.repeat(Math.max(0, chars.length - 1))}</button>`;
+      return `<button class="blank ini" data-act="reveal" data-i="${i}" aria-label="${esc(chars[0])}(으)로 시작하는 말"><b>${esc(chars[0])}</b><i style="width:${chars.length - 1}em"></i></button>`;
     }
     return `<button class="blank" data-act="reveal" data-i="${i}" style="min-width:${Math.max(1.5, chars.length)}em" aria-label="빈칸">&nbsp;</button>`;
   }).join(' ');
@@ -307,7 +348,7 @@ function viewToday() {
     body = `<div class="card"><h2>오늘의 새김</h2>
       ${nw ? `<p class="plan"><b>새 말씀</b> ${esc(nw.ref)}</p>` : ''}
       ${rev.length ? `<p class="plan"><b>다시 볼 말씀</b> ${Math.min(rev.length, SESSION_MAX)}개</p>` : ''}
-      <p class="sub">새 말씀은 하루에 하나만 열려요. 잠깐이면 충분해요.</p>
+      <p class="sub">${nw ? '하루 한 말씀. 오늘 이 말씀을 끝까지 외워 봐요.' : '다시 볼 말씀을 떠올려 봐요.'}</p>
       <button class="btn primary" data-act="start">시작하기</button></div>`;
   } else if (todo) {
     body = `<div class="card"><h2>오늘도 새겼어요</h2>
@@ -428,10 +469,13 @@ function viewSession() {
   const v = byId(s.queue[0]);
   const c = s.cur;
   const modes = MODES.map(([k, label]) => `<button data-act="mode" data-mode="${k}" class="${c.mode === k ? 'on' : ''}">${label}</button>`).join('');
+  const at = s.steps.indexOf(c.mode);
+  const last = c.mode === 'type' || at === s.steps.length - 1;
+  const stepLabel = !s.free && at >= 0 && s.steps.length > 1 ? `<span class="stepno">${at + 1} / ${s.steps.length} 단계</span>` : '';
   let gradeBtns;
   if (s.free) gradeBtns = '<div class="row"><button class="btn primary" data-act="pass">다음</button></div>';
-  else if (c.mode === 'read') gradeBtns = '<div class="row"><button class="btn primary" data-act="pass">읽었어요</button></div>';
-  else gradeBtns = '<div class="row"><button class="btn" data-act="fail">한 번 더 볼게요</button><button class="btn primary" data-act="pass">외웠어요</button></div>';
+  else if (c.mode === 'read') gradeBtns = `<div class="row"><button class="btn primary" data-act="pass">${at >= 0 ? '읽었어요' : '다시 해 볼게요'}</button></div>`;
+  else gradeBtns = `<div class="row"><button class="btn" data-act="fail">한 번 더 볼게요</button><button class="btn primary" data-act="pass">${last ? '외웠어요' : '다음 단계'}</button></div>`;
 
   let body, foot;
   if (c.mode === 'type') {
@@ -461,7 +505,7 @@ function viewSession() {
 
   return `${sessionTop(s, s.done + 1)}
     <div class="modes">${modes}</div>
-    <div class="card"><div class="vref">${esc(v.ref)}</div>${body}</div>
+    <div class="card"><div class="vref">${esc(v.ref)}${stepLabel}</div>${body}</div>
     ${foot}`;
 }
 
@@ -628,7 +672,13 @@ const ACTIONS = {
   'free-one'(el) { startSession([el.dataset.id], true); },
   quit() { ui.session = null; render(); },
   next() { advance(); },
-  mode(el) { startCard(el.dataset.mode); render(); },
+  mode(el) {
+    const s = ui.session;
+    const i = s.steps.indexOf(el.dataset.mode);
+    if (i >= 0) s.step = i;
+    setMode(el.dataset.mode);
+    render();
+  },
   reveal(el) { ui.session.cur.revealed.add(Number(el.dataset.i)); render(true); },
   'reveal-all'() {
     const s = ui.session;
@@ -650,8 +700,8 @@ const ACTIONS = {
     s.cur.result = compare(byId(s.queue[0]).text, typed);
     render();
   },
-  pass() { grade(true); },
-  fail() { grade(false); },
+  pass() { nextStep(); },
+  fail() { peek(); },
   add() { ui.tab = 'verses'; ui.detail = null; ui.pick = null; ui.form = {}; render(); },
   detail(el) { ui.detail = el.dataset.id; render(); },
   back() { ui.detail = null; render(); },
