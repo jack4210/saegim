@@ -22,7 +22,7 @@ const HINTS = {
   blank: '가려진 말씀을 떠올린 뒤, 눌러서 확인하세요.',
   blank2: '이번에는 아까 보였던 말씀이 가려졌어요. 떠올린 뒤 눌러서 확인하세요.',
   order: '말씀 조각을 순서대로 눌러 이어 붙여 보세요.',
-  initial: '첫 글자를 보고 가려진 뒷말을 떠올린 뒤, 눌러서 확인하세요.',
+  initial: '네모 하나가 한 글자예요. 뒷말을 떠올린 뒤 눌러서 확인하세요.',
   type: '띄어쓰기와 문장부호는 보지 않아요. 기억나는 만큼만 적어도 괜찮아요.',
 };
 const SKIP = /[\s\p{P}\p{S}]/u;
@@ -210,7 +210,7 @@ function setMode(mode) {
     if (chunks.length > 1 && cards.every((c, i) => c === i)) cards.reverse();
     order = { chunks, cards, used: new Set(), placed: 0, wrong: -1, hint: false };
   }
-  s.cur = { mode, hidden, revealed: new Set(), result: null, order };
+  s.cur = { mode, hidden, revealed: new Set(), result: null, order, follow: { typed: '', spoken: '', interim: '', done: false } };
 }
 
 // 지금 단계를 마쳤을 때: 다음 단계로 가거나, 마지막이면 이 말씀을 마친다.
@@ -270,8 +270,8 @@ function advance() {
   render();
 }
 
-// 글자 단위 비교(공백·문장부호 제외). 원문에서 빠뜨리거나 다르게 쓴 글자를 표시한다.
-function compare(orig, typed) {
+// 글자 단위 맞춤(공백·문장부호 제외). 원문 글자 중 입력에 순서대로 들어 있는 것을 찾는다.
+function matchChars(orig, typed) {
   const a = [...orig.normalize('NFC')];
   const aIdx = [];
   a.forEach((c, i) => { if (!SKIP.test(c)) aIdx.push(i); });
@@ -291,9 +291,96 @@ function compare(orig, typed) {
     else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
     else j++;
   }
-  const score = n === 0 ? 0 : dp[0][0] / Math.max(n, m);
-  const html = a.map((c, k) => (ok.has(k) || SKIP.test(c) ? esc(c) : `<mark>${esc(c)}</mark>`)).join('');
+  return { a, ok, n, m };
+}
+
+// 원문에서 빠뜨리거나 다르게 쓴 글자를 표시한다.
+function compare(orig, typed) {
+  const r = matchChars(orig, typed);
+  const score = r.n === 0 ? 0 : r.ok.size / Math.max(r.n, r.m);
+  const html = r.a.map((c, k) => (r.ok.has(k) || SKIP.test(c) ? esc(c) : `<mark>${esc(c)}</mark>`)).join('');
   return { score, html };
+}
+
+/* ---------- 보기: 따라 적거나 말하면 말씀이 채워진다 ---------- */
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+const followText = (f) => `${f.typed} ${f.spoken} ${f.interim}`;
+
+function followHtml(v, f) {
+  const r = matchChars(v.text, followText(f));
+  return r.a.map((c, k) => (SKIP.test(c) ? esc(c) : `<span data-k="${k}"${r.ok.has(k) ? ' class="on"' : ''}>${esc(c)}</span>`)).join('');
+}
+
+function followHint(f) {
+  if (f.done) return '끝까지 따라 했어요. 잘했어요!';
+  if (rec) {
+    const heard = `${f.spoken} ${f.interim}`.trim();
+    return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요.';
+  }
+  return SR ? '따라 적거나, 마이크를 누르고 소리 내어 읽으면 말씀이 채워져요.' : '말씀을 보며 따라 적으면 글자가 채워져요.';
+}
+
+// 입력할 때마다 화면 전체를 다시 그리지 않고(한글 조합이 끊기지 않도록) 글자 색만 바꾼다.
+function updateFollow() {
+  const s = ui.session;
+  const box = $('#follow');
+  if (!s || !s.cur || s.cur.mode !== 'read' || !box) return;
+  const f = s.cur.follow;
+  const input = $('#follow-in');
+  if (input) f.typed = input.value;
+  const r = matchChars(byId(s.queue[0]).text, followText(f));
+  box.querySelectorAll('span[data-k]').forEach((el) => el.classList.toggle('on', r.ok.has(Number(el.dataset.k))));
+  f.done = r.n > 0 && r.ok.size >= Math.ceil(r.n * 0.9);
+  box.classList.toggle('done', f.done);
+  const hint = $('#follow-hint');
+  if (hint) hint.textContent = followHint(f);
+  const mic = $('#mic');
+  if (mic) mic.classList.toggle('on', !!rec);
+}
+
+function stopMic() {
+  if (rec) { try { rec.stop(); } catch (e) { /* 이미 멈춤 */ } }
+}
+
+function toggleMic() {
+  if (rec) return stopMic();
+  if (!SR) return toast('이 브라우저에서는 음성 입력을 쓸 수 없어요');
+  const s = ui.session;
+  const f = s.cur.follow;
+  const base = f.spoken;
+  const r = new SR();
+  r.lang = 'ko-KR';
+  r.interimResults = true;
+  r.continuous = true;
+  r.onresult = (e) => {
+    let fin = '', inter = '';
+    for (let i = 0; i < e.results.length; i++) {
+      if (e.results[i].isFinal) fin += e.results[i][0].transcript + ' ';
+      else inter += e.results[i][0].transcript;
+    }
+    f.spoken = `${base} ${fin}`.trim();
+    f.interim = inter;
+    updateFollow();
+  };
+  r.onerror = (e) => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('마이크 사용을 허용해 주세요');
+    else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('음성 입력을 쓸 수 없어요. 따라 적어 주세요');
+  };
+  r.onend = () => {
+    if (rec === r) rec = null;
+    f.spoken = `${f.spoken} ${f.interim}`.trim();
+    f.interim = '';
+    updateFollow();
+  };
+  try {
+    r.start();
+    rec = r;
+  } catch (e) {
+    toast('음성 입력을 시작하지 못했어요');
+  }
+  updateFollow();
 }
 
 function maskedHtml(v, c) {
@@ -304,7 +391,7 @@ function maskedHtml(v, c) {
     if (!hide) return `<span class="w">${esc(t)}</span>`;
     if (c.revealed.has(i)) return `<span class="w shown">${esc(t)}</span>`;
     if (c.mode === 'initial') {
-      return `<button class="blank ini" data-act="reveal" data-i="${i}" aria-label="${esc(chars[0])}(으)로 시작하는 말"><b>${esc(chars[0])}</b><i style="width:${chars.length - 1}em"></i></button>`;
+      return `<button class="blank ini" data-act="reveal" data-i="${i}" aria-label="${esc(chars[0])}(으)로 시작하는 말"><b>${esc(chars[0])}</b>${'<i></i>'.repeat(chars.length - 1)}</button>`;
     }
     return `<button class="blank" data-act="reveal" data-i="${i}" style="min-width:${Math.max(1.5, chars.length)}em" aria-label="빈칸">&nbsp;</button>`;
   }).join(' ');
@@ -490,7 +577,13 @@ function viewSession() {
       foot = '<div class="row"><button class="btn primary" data-act="check">확인</button></div>';
     }
   } else if (c.mode === 'read') {
-    body = `<div class="verse">${esc(v.text)}</div><p class="hint">${HINTS.read}</p>`;
+    const f = c.follow;
+    body = `<div class="verse follow${f.done ? ' done' : ''}" id="follow">${followHtml(v, f)}</div>
+      <div class="followrow">
+        <textarea id="follow-in" rows="2" placeholder="말씀을 보며 따라 적어 보세요" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">${esc(f.typed)}</textarea>
+        ${SR ? `<button class="mic${rec ? ' on' : ''}" id="mic" data-act="mic" aria-label="소리 내어 읽기"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>` : ''}
+      </div>
+      <p class="hint" id="follow-hint">${esc(followHint(f))}</p>`;
     foot = gradeBtns;
   } else if (c.mode === 'order') {
     const done = c.order.placed >= c.order.chunks.length;
@@ -562,6 +655,7 @@ function render(keepScroll) {
   else html = viewToday();
   $('#view').innerHTML = html;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  if (rec && !$('#follow')) stopMic(); // 보기 화면을 벗어나면 마이크를 끈다
   if (!keepScroll) window.scrollTo(0, 0);
 }
 
@@ -700,6 +794,7 @@ const ACTIONS = {
     s.cur.result = compare(byId(s.queue[0]).text, typed);
     render();
   },
+  mic() { toggleMic(); },
   pass() { nextStep(); },
   fail() { peek(); },
   add() { ui.tab = 'verses'; ui.detail = null; ui.pick = null; ui.form = {}; render(); },
@@ -986,6 +1081,10 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   const fn = ACTIONS[el.dataset.act];
   if (fn) fn(el);
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'follow-in') updateFollow();
 });
 
 window.addEventListener('hashchange', checkHash);

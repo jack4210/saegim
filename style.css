@@ -332,3 +332,25 @@ h3 span { font-weight: 400; }
   display: block; height: 1.2em; margin-bottom: .12em;
   background: var(--soft); border-bottom: 2px solid var(--accent); border-radius: 5px 5px 0 0;
 }
+
+/* 첫 글자: 네모 하나가 한 글자 */
+.verse .blank.ini { gap: 3px; align-items: center; }
+.verse .blank.ini i {
+  width: .92em; height: 1.12em; margin: 0;
+  background: var(--soft); border: 1.5px solid var(--accent); border-radius: 4px; opacity: .85;
+}
+
+/* 보기: 따라 하면 채워지는 말씀 */
+.verse.follow span { color: var(--muted); opacity: .6; transition: color .15s, opacity .15s; }
+.verse.follow span.on { color: var(--ink); opacity: 1; font-weight: 700; }
+.verse.follow.done span.on { color: var(--accent); }
+.followrow { display: flex; gap: 8px; align-items: stretch; margin-top: 14px; }
+.followrow textarea { flex: 1; min-width: 0; min-height: 0; height: 76px; resize: none; }
+.mic {
+  flex: none; width: 56px; border-radius: 14px;
+  border: 1px solid var(--line); background: var(--card); color: var(--accent);
+  display: flex; align-items: center; justify-content: center;
+}
+.mic.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 6px var(--soft); } }
+@media (prefers-reduced-motion: reduce) { .mic.on { animation: none; } }
