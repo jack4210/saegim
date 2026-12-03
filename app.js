@@ -97,7 +97,7 @@ function save() {
 }
 
 let S = load();
-const ui = { tab: 'today', session: null, form: null, detail: null, pendingImport: null, shareUrl: '' };
+const ui = { tab: 'today', session: null, form: null, detail: null, pick: null, pendingImport: null, shareUrl: '' };
 
 const byId = (id) => S.verses.find((v) => v.id === id);
 // 오늘 다시 볼 말씀(이미 시작한 것 중 복습일이 된 것)
@@ -376,7 +376,13 @@ function viewDetail() {
 
 function viewForm() {
   const v = ui.form.id ? byId(ui.form.id) : null;
-  return `<h1>${v ? '구절 수정' : '구절 추가'}</h1>
+  const helpers = v ? '' : `<div class="stack" style="margin-top:14px">
+      <button class="btn primary" data-act="pick-start">성경에서 찾기 <span class="tag">개역한글</span></button>
+      <button class="btn" data-act="paste">복사한 구절 붙여넣기</button>
+    </div>
+    <p class="small" style="margin-top:10px">개역개정 등 다른 번역은 평소 쓰는 성경 앱에서 구절을 복사해 붙여 넣으세요. 구절 이름과 본문을 알아서 나눠 드려요.</p>
+    <h3>직접 입력</h3>`;
+  return `<h1>${v ? '구절 수정' : '구절 추가'}</h1>${helpers}
     <label for="f-ref">성경 구절 (예: 요한복음 3:16)</label>
     <input type="text" id="f-ref" maxlength="60" value="${v ? esc(v.ref) : ''}" autocomplete="off">
     <label for="f-text">말씀 본문</label>
@@ -501,7 +507,7 @@ function render(keepScroll) {
   let html;
   if (ui.pendingImport) html = viewImport();
   else if (ui.session) html = viewSession();
-  else if (ui.tab === 'verses') html = ui.form ? viewForm() : ui.detail ? viewDetail() : viewVerses();
+  else if (ui.tab === 'verses') html = ui.pick ? viewPicker() : ui.form ? viewForm() : ui.detail ? viewDetail() : viewVerses();
   else if (ui.tab === 'share') html = viewShare();
   else html = viewToday();
   $('#view').innerHTML = html;
@@ -601,7 +607,7 @@ async function doShare() {
 /* ---------- 동작 ---------- */
 
 const ACTIONS = {
-  tab(el) { ui.tab = el.dataset.tab; ui.form = null; ui.detail = null; ui.shareUrl = ''; render(); },
+  tab(el) { ui.tab = el.dataset.tab; ui.form = null; ui.detail = null; ui.pick = null; ui.shareUrl = ''; render(); },
   start() {
     const nw = todaysNew();
     const ids = reviewDue().slice(0, SESSION_MAX).map((v) => v.id);
@@ -640,14 +646,18 @@ const ACTIONS = {
   },
   pass() { grade(true); },
   fail() { grade(false); },
-  add() { ui.tab = 'verses'; ui.detail = null; ui.form = {}; render(); },
+  add() { ui.tab = 'verses'; ui.detail = null; ui.pick = null; ui.form = {}; render(); },
   detail(el) { ui.detail = el.dataset.id; render(); },
   back() { ui.detail = null; render(); },
   edit(el) { ui.form = { id: el.dataset.id }; render(); },
   'cancel-form'() { ui.form = null; render(); },
   'save-verse'() {
-    const ref = $('#f-ref').value.trim();
-    const text = $('#f-text').value.replace(/\s+/g, ' ').trim();
+    let ref = $('#f-ref').value.trim();
+    let text = $('#f-text').value.replace(/\s+/g, ' ').trim();
+    if (!ref && text) {
+      const p = parseClip(text);
+      if (p) { ref = p.ref; text = p.text; }
+    }
     if (!ref) return toast('성경 구절을 입력해 주세요');
     if (!text) return toast('말씀 본문을 입력해 주세요');
     const v = ui.form.id ? byId(ui.form.id) : null;
@@ -691,6 +701,229 @@ const ACTIONS = {
   },
   'cancel-import'() { ui.pendingImport = null; render(); },
 };
+
+/* ---------- 성경에서 찾기 (개역한글) ---------- */
+
+const MERGED = /^\(\d+절에 포함되어 있음\)$/; // 앞 절에 합쳐 번역된 절
+const bibleCache = {};
+
+async function loadBook(b) {
+  if (!bibleCache[b]) {
+    const res = await fetch(`bible/${String(b).padStart(2, '0')}.json`);
+    if (!res.ok) throw new Error('load');
+    bibleCache[b] = await res.json();
+  }
+  return bibleCache[b];
+}
+
+function findBook(name) {
+  const n = name.replace(/\s+/g, '');
+  let i = BOOKS.findIndex((b) => b[1] === n || b[0] === n);
+  if (i < 0 && n.length >= 2) i = BOOKS.findIndex((b) => b[0].startsWith(n));
+  return i + 1; // 1부터, 없으면 0
+}
+
+// '요 3:16', '요한복음 3장 16-18절', '시 23' 같은 입력을 읽는다.
+function parseRef(q) {
+  const m = q.trim().match(/^([가-힣]+)\s*(\d{1,3})\s*(?:(?:[:：]|장|편)\s*(\d{1,3})?\s*절?\s*(?:[-~–]\s*(\d{1,3})\s*절?)?)?$/);
+  if (!m) return null;
+  const book = findBook(m[1]);
+  if (!book) return null;
+  const chap = Number(m[2]);
+  if (chap < 1 || chap > BOOKS[book - 1][2]) return null;
+  const v1 = m[3] ? Number(m[3]) : 0;
+  const v2 = m[4] ? Number(m[4]) : v1;
+  return { book, chap, v1, v2: Math.max(v1, v2) };
+}
+
+// 성경 앱에서 복사한 글에서 구절 이름과 본문을 나눈다.
+function parseClip(raw) {
+  const s = String(raw).replace(/https?:\/\/\S+/g, ' ').replace(/[“”"「」『』]/g, ' ').replace(/\s+/g, ' ').trim();
+  const names = BOOKS.flatMap((b) => [b[0], b[1]]).sort((x, y) => y.length - x.length).join('|');
+  const re = new RegExp(`(^|[\\s(\\[<|-])(${names})\\s*(\\d{1,3})\\s*(?:[:：]|장\\s*)\\s*(\\d{1,3})\\s*절?(?:\\s*[-~–]\\s*(\\d{1,3})\\s*절?)?`);
+  const m = s.match(re);
+  if (!m) return null;
+  const book = findBook(m[2]);
+  if (!book) return null;
+  const ref = `${BOOKS[book - 1][0]} ${Number(m[3])}:${Number(m[4])}${m[5] && Number(m[5]) > Number(m[4]) ? '-' + Number(m[5]) : ''}`;
+  const text = (s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length))
+    .replace(/개역개정|개역한글|새번역|쉬운성경|공동번역|현대인의\s*성경|우리말성경|\b(?:KRV|NKRV|RNKSV|KLB|NIV|ESV|KJV)\b/g, ' ')
+    .replace(/[()\[\]<>|]/g, ' ')
+    .replace(/(^|\s)\d{1,3}(?=\s|$)/g, ' ') // 절 번호
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—.,:]+|[\s\-–—:]+$/g, '')
+    .trim();
+  return text ? { ref, text } : null;
+}
+
+function pickRanges(p) {
+  const nums = [...p.sel].sort((x, y) => x - y);
+  const ranges = [];
+  nums.forEach((n) => {
+    const last = ranges[ranges.length - 1];
+    if (last && n === last[1] + 1) last[1] = n;
+    else ranges.push([n, n]);
+  });
+  return ranges;
+}
+
+async function openChapter(book, chap, v1, v2) {
+  const p = ui.pick;
+  p.loading = true; p.results = null; p.error = '';
+  render();
+  try {
+    const data = await loadBook(book);
+    if (ui.pick !== p) return;
+    p.book = book; p.chap = chap; p.verses = data[chap - 1]; p.sel = new Set();
+    for (let v = v1 || 0; v && v <= Math.min(v2 || v1, p.verses.length); v++) {
+      if (!MERGED.test(p.verses[v - 1])) p.sel.add(v);
+    }
+  } catch (e) {
+    p.error = '말씀을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.';
+  }
+  p.loading = false;
+  render();
+  const first = document.querySelector('.vrow.sel');
+  if (first) first.scrollIntoView({ block: 'center' });
+}
+
+async function searchBible(q) {
+  const p = ui.pick;
+  p.q = q;
+  const ref = parseRef(q);
+  if (ref) return openChapter(ref.book, ref.chap, ref.v1, ref.v2);
+  const key = q.replace(/\s+/g, '');
+  if (key.length < 2) return toast('두 글자 이상 입력해 주세요');
+  p.loading = true; p.error = '';
+  render();
+  try {
+    const all = await Promise.all(BOOKS.map((_, i) => loadBook(i + 1)));
+    if (ui.pick !== p) return;
+    const hits = [];
+    let count = 0;
+    all.forEach((book, bi) => book.forEach((chapter, ci) => chapter.forEach((text, vi) => {
+      if (MERGED.test(text)) return;
+      if (text.includes(q) || text.replace(/\s+/g, '').includes(key)) {
+        count++;
+        if (hits.length < 60) hits.push({ b: bi + 1, c: ci + 1, v: vi + 1, text });
+      }
+    })));
+    p.results = { q, count, hits };
+  } catch (e) {
+    p.error = '말씀을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.';
+  }
+  p.loading = false;
+  render();
+}
+
+function viewPicker() {
+  const p = ui.pick;
+  const backLabel = p.results ? '목록으로' : p.chap ? BOOKS[p.book - 1][0] : p.book ? '성경 목록' : '구절 추가';
+  let body;
+  if (p.loading) {
+    body = '<p class="sub" style="margin-top:24px;text-align:center">말씀을 불러오는 중이에요…</p>';
+  } else if (p.error) {
+    body = `<p class="sub" style="margin-top:24px;text-align:center">${esc(p.error)}</p>`;
+  } else if (p.results) {
+    const r = p.results;
+    body = `<p class="sub" style="margin-top:14px">‘${esc(r.q)}’가 들어간 말씀 ${r.count}개${r.count > r.hits.length ? ` · 처음 ${r.hits.length}개만 보여요` : ''}</p>` +
+      r.hits.map((h) => `<button class="vitem" data-act="pick-open" data-b="${h.b}" data-c="${h.c}" data-v="${h.v}">
+        <div class="ref">${esc(BOOKS[h.b - 1][0])} ${h.c}:${h.v}</div><div class="txt">${esc(h.text)}</div></button>`).join('');
+  } else if (!p.book) {
+    const grid = (from, to) => BOOKS.slice(from, to).map((b, i) =>
+      `<button class="bk" data-act="pick-book" data-b="${from + i + 1}">${esc(b[0])}</button>`).join('');
+    body = `<h3>구약</h3><div class="bks">${grid(0, 39)}</div><h3>신약</h3><div class="bks">${grid(39, 66)}</div>`;
+  } else if (!p.chap) {
+    const b = BOOKS[p.book - 1];
+    let nums = '';
+    for (let c = 1; c <= b[2]; c++) nums += `<button class="num" data-act="pick-chap" data-c="${c}">${c}</button>`;
+    body = `<h3>${esc(b[0])} · ${b[0] === '시편' ? '편' : '장'}을 고르세요</h3><div class="nums">${nums}</div>`;
+  } else {
+    const b = BOOKS[p.book - 1];
+    const rows = p.verses.map((t, i) => (MERGED.test(t)
+      ? `<div class="vrow merged"><b>${i + 1}</b><span>${esc(t)}</span></div>`
+      : `<button class="vrow${p.sel.has(i + 1) ? ' sel' : ''}" data-act="pick-toggle" data-v="${i + 1}"><b>${i + 1}</b><span>${esc(t)}</span></button>`)).join('');
+    const ranges = pickRanges(p);
+    const label = ranges.map(([x, y]) => (x === y ? `${x}절` : `${x}-${y}절`)).join(', ');
+    body = `<h3>${esc(b[0])} ${p.chap}${b[0] === '시편' ? '편' : '장'} · 새길 절을 누르세요</h3>
+      <div class="vrows">${rows}</div>
+      ${p.sel.size ? `<div class="pickbar"><span>${esc(label)}</span><button class="btn primary" data-act="pick-add">추가</button></div>` : ''}`;
+  }
+  return `<button class="back" data-act="pick-back">‹ ${esc(backLabel)}</button>
+    <h1>성경에서 찾기</h1><p class="sub">성경전서 개역한글판 (대한성서공회)</p>
+    <div class="searchrow">
+      <input type="text" id="pick-q" value="${esc(p.q || '')}" placeholder="요 3:16 또는 찾을 낱말" autocomplete="off" enterkeyhint="search">
+      <button class="btn" data-act="pick-search">찾기</button>
+    </div>
+    ${body}`;
+}
+
+Object.assign(ACTIONS, {
+  'pick-start'() { ui.pick = { book: 0, chap: 0, verses: [], sel: new Set(), q: '', results: null, loading: false, error: '' }; render(); },
+  'pick-back'() {
+    const p = ui.pick;
+    if (p.error) p.error = '';
+    else if (p.results) p.results = null;
+    else if (p.chap) { p.chap = 0; p.sel = new Set(); }
+    else if (p.book) p.book = 0;
+    else ui.pick = null;
+    render();
+  },
+  'pick-book'(el) {
+    const b = Number(el.dataset.b);
+    if (BOOKS[b - 1][2] === 1) return openChapter(b, 1);
+    ui.pick.book = b; ui.pick.chap = 0;
+    render();
+  },
+  'pick-chap'(el) { openChapter(ui.pick.book, Number(el.dataset.c)); },
+  'pick-open'(el) { const d = el.dataset; openChapter(Number(d.b), Number(d.c), Number(d.v), Number(d.v)); },
+  'pick-toggle'(el) {
+    const v = Number(el.dataset.v);
+    const sel = ui.pick.sel;
+    if (sel.has(v)) sel.delete(v); else sel.add(v);
+    render(true);
+  },
+  'pick-search'() {
+    const q = $('#pick-q').value.trim();
+    if (!q) return toast('구절(요 3:16)이나 낱말을 입력해 주세요');
+    searchBible(q);
+  },
+  'pick-add'() {
+    const p = ui.pick;
+    const name = BOOKS[p.book - 1][0];
+    const have = new Set(S.verses.map(dupKey));
+    let n = 0;
+    pickRanges(p).forEach(([x, y]) => {
+      const ref = `${name} ${p.chap}:${x}${y > x ? '-' + y : ''}`;
+      const text = p.verses.slice(x - 1, y).filter((t) => !MERGED.test(t)).join(' ');
+      const k = dupKey({ ref, text });
+      if (have.has(k)) return;
+      have.add(k);
+      S.verses.push(newVerse(ref, text));
+      n++;
+    });
+    save();
+    ui.pick = null; ui.form = null;
+    render();
+    toast(n ? `말씀 ${n}개를 추가했어요` : '이미 있는 말씀이에요');
+  },
+  async paste() {
+    let raw = '';
+    try { raw = await navigator.clipboard.readText(); } catch (e) { /* 권한 없음 */ }
+    if (!raw.trim()) return toast('본문 칸을 길게 눌러 붙여 넣은 뒤 저장해 주세요');
+    const p = parseClip(raw);
+    if (!$('#f-text')) return;
+    if (p) { $('#f-ref').value = p.ref; $('#f-text').value = p.text; toast('구절 이름과 본문을 나눠 넣었어요'); }
+    else { $('#f-text').value = raw.replace(/\s+/g, ' ').trim(); toast('구절 이름을 찾지 못했어요. 직접 적어 주세요'); }
+  },
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing && e.target && e.target.id === 'pick-q') {
+    e.preventDefault();
+    ACTIONS['pick-search']();
+  }
+});
 
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
