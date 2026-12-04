@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '16'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '17'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -18,8 +18,8 @@ function stepsFor(v, free) {
 const SESSION_MAX = 10; // 한 번에 다시 보는 말씀 수
 const HINTS = {
   read: '소리 내어 두세 번 읽고 시작해요.',
-  blank: '가려진 말씀을 떠올린 뒤, 눌러서 확인하세요.',
-  blank2: '이번에는 아까 보였던 말씀이 가려졌어요. 떠올린 뒤 눌러서 확인하세요.',
+  blank: '네모 하나가 한 글자예요. 가려진 말씀을 떠올린 뒤 눌러서 확인하세요.',
+  blank2: '이번에는 아까 보였던 말씀이 가려졌어요. 네모 하나가 한 글자예요.',
   order: '말씀 조각을 순서대로 눌러 이어 붙여 보세요.',
   initial: '네모 하나가 한 글자예요. 뒷말을 떠올린 뒤 눌러서 확인하세요.',
   type: '원하면 해 보는 마지막 확인이에요. 보지 않고 끝까지 적어 보세요. 띄어쓰기와 문장부호는 보지 않아요.',
@@ -438,7 +438,7 @@ function maskedHtml(v, c) {
     if (c.mode === 'initial') {
       return `<button class="blank ini" data-act="reveal" data-i="${i}" aria-label="${esc(chars[0])}(으)로 시작하는 말"><b>${esc(chars[0])}</b>${'<i></i>'.repeat(chars.length - 1)}</button>`;
     }
-    return `<button class="blank" data-act="reveal" data-i="${i}" style="min-width:${Math.max(1.5, chars.length)}em" aria-label="빈칸">&nbsp;</button>`;
+    return `<button class="blank ini" data-act="reveal" data-i="${i}" aria-label="${chars.length}글자 빈칸">${'<i></i>'.repeat(chars.length)}</button>`;
   }).join(' ');
 }
 
