@@ -495,38 +495,21 @@ h1 { text-shadow: 0 2px 12px rgba(0, 0, 0, .6); }
 #sky .moon {
   width: 72px; height: 72px; left: 30%; top: 8%;
   box-shadow: none; border-radius: 0; transform: rotate(-14deg);
-  animation: moonglow 2.6s ease-in-out infinite alternate;
+  animation: moonglow 3.6s ease-in-out infinite alternate;
 }
 #sky .moon svg { display: block; overflow: visible; }
 /* 달무리 */
 #sky .moon::before {
   content: ""; position: absolute; left: 50%; top: 50%; width: 320%; height: 320%; transform: translate(-58%, -46%);
   background: radial-gradient(circle, rgba(255, 246, 214, .42) 0, rgba(255, 246, 214, .16) 26%, rgba(255, 246, 214, 0) 62%);
-  animation: halo 2.6s ease-in-out infinite alternate;
+  animation: halo 3.6s ease-in-out infinite alternate;
 }
 @keyframes moonglow {
-  0% { filter: drop-shadow(0 0 3px rgba(255, 244, 208, .55)) brightness(.92); }
-  100% { filter: drop-shadow(0 0 16px rgba(255, 244, 208, 1)) brightness(1.18); }
+  0% { filter: drop-shadow(0 0 4px rgba(255, 244, 208, .45)); }
+  100% { filter: drop-shadow(0 0 12px rgba(255, 244, 208, .85)); }
 }
 @keyframes halo {
-  0% { opacity: .35; transform: translate(-58%, -46%) scale(.82); }
-  100% { opacity: 1; transform: translate(-58%, -46%) scale(1.12); }
+  0% { opacity: .45; transform: translate(-58%, -46%) scale(.94); }
+  100% { opacity: .8; transform: translate(-58%, -46%) scale(1.04); }
 }
-#sky .stars i { box-shadow: 0 0 6px 1.5px rgba(255, 255, 255, .8); animation-name: twinkle2; animation-timing-function: ease-in-out; }
-#sky .stars i.spark { box-shadow: 0 0 12px 3px rgba(255, 240, 200, .95); animation-name: sparkle; }
-#sky .stars i.spark::before, #sky .stars i.spark::after { width: 34px; height: 1.6px; }
-@keyframes twinkle2 {
-  0% { opacity: .04; transform: scale(.4); }
-  60% { opacity: .55; transform: scale(.9); }
-  100% { opacity: 1; transform: scale(1.5); }
-}
-/* 큰 별: 빛줄기가 길어졌다 줄어들며 살짝 돈다 */
-@keyframes sparkle {
-  0% { opacity: .1; transform: scale(.3) rotate(0deg); }
-  70% { opacity: .8; transform: scale(.9) rotate(18deg); }
-  100% { opacity: 1; transform: scale(1.7) rotate(30deg); }
-}
-#sky .orb { width: 34px; height: 34px; margin: -17px 0 0 -17px; animation-name: twinkle2; animation-duration: 2.4s; }
-#sky .orb:nth-of-type(2) { animation-duration: 1.8s; }
-#sky .orb:nth-of-type(3) { animation-duration: 2.9s; }
 @media (prefers-reduced-motion: reduce) { #sky .moon, #sky .moon::before { animation: none; } }
