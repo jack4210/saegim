@@ -390,3 +390,103 @@ h3 span { font-weight: 400; }
 .thumb.on canvas { outline-color: var(--accent); }
 .thumb span { display: block; font-size: 13px; color: var(--muted); margin-top: 8px; }
 .thumb.on span { color: var(--ink); font-weight: 700; }
+
+/* ===== 밤하늘 배경과 밤 색감 ===== */
+:root {
+  --bg: #0a0d14;
+  --card: rgba(16, 20, 30, .66);
+  --ink: #f3eee2;
+  --muted: #b6b0a3;
+  --line: rgba(255, 255, 255, .14);
+  --accent: #e6c67e;
+  --accent-ink: #1c170c;
+  --soft: rgba(230, 198, 126, .16);
+  --danger: #f0a092;
+  --warm: #f0b25e;
+  --stone-a: rgba(74, 70, 62, .92);
+  --stone-b: rgba(48, 46, 41, .92);
+  --cut: #f0e9d8;
+  --cut-edge: rgba(0, 0, 0, .7);
+  --faint: rgba(240, 233, 216, .2);
+}
+html { background: #05070b; }
+body { background: transparent; }
+
+#sky { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
+  background: linear-gradient(#04060a 0%, #060910 50%, #080b12 100%); }
+/* 세로 화면: 십자가가 화면 아래쪽에 서고 그 위로 밤하늘이 이어진다 */
+#sky .scene {
+  position: absolute; left: 50%; bottom: 0; width: 210vw; aspect-ratio: 1408 / 768; transform: translateX(-50%);
+}
+/* 사진은 안쪽 층에 깔고 위쪽을 밤하늘로 녹인다(달과 빛은 그 위에 따로 얹는다) */
+#sky .scene::before {
+  content: ""; position: absolute; inset: 0;
+  background: url(bg.webp) center / 100% 100% no-repeat;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 26%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 26%);
+}
+/* 가로로 넓은 화면: 사진으로 화면을 가득 채운다 */
+@media (min-aspect-ratio: 4/5) {
+  #sky .scene { width: max(100vw, 183.4vh); bottom: auto; top: 50%; transform: translate(-50%, -50%); }
+  #sky .scene::before { -webkit-mask-image: none; mask-image: none; }
+}
+#sky::after { content: ""; position: absolute; inset: 0; background: linear-gradient(rgba(5, 7, 11, .15), rgba(5, 7, 11, .42)); }
+
+#sky .stars { position: absolute; inset: 0; }
+#sky .stars i {
+  position: absolute; border-radius: 50%; background: #fff;
+  box-shadow: 0 0 4px 1px rgba(255, 255, 255, .55);
+  animation: twinkle 3s ease-in-out infinite alternate;
+}
+#sky .stars i.spark { background: #fff7df; box-shadow: 0 0 8px 2px rgba(255, 240, 200, .8); }
+#sky .stars i.spark::before, #sky .stars i.spark::after {
+  content: ""; position: absolute; left: 50%; top: 50%; background: linear-gradient(90deg, transparent, rgba(255, 244, 214, .95), transparent);
+  width: 22px; height: 1.4px; transform: translate(-50%, -50%);
+}
+#sky .stars i.spark::after { transform: translate(-50%, -50%) rotate(90deg); }
+@keyframes twinkle {
+  0% { opacity: .12; transform: scale(.6); }
+  100% { opacity: 1; transform: scale(1.15); }
+}
+
+/* 초승달 */
+#sky .moon {
+  position: absolute; left: 31%; top: 13%;
+  width: 40px; height: 40px; border-radius: 50%;
+  box-shadow: inset -11px 6px 0 0 #fbeec6;
+  transform: rotate(-18deg);
+  animation: moonglow 3.6s ease-in-out infinite alternate;
+}
+@keyframes moonglow {
+  0% { filter: drop-shadow(0 0 4px rgba(251, 238, 198, .45)); opacity: .82; }
+  100% { filter: drop-shadow(0 0 18px rgba(251, 238, 198, .95)); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #sky .stars i, #sky .moon { animation: none; }
+}
+
+/* 배경이 비치는 유리 느낌의 판 */
+.card, .stat, .vitem, .btn, .bk, .num, .pickbar, input[type=text], textarea {
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
+.btn.ghost { background: rgba(16, 20, 30, .35); }
+.btn.primary { box-shadow: 0 2px 14px rgba(230, 198, 126, .25); }
+#tabs { background: rgba(8, 10, 16, .72); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.modes { background: rgba(16, 20, 30, .6); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.modes button.on { background: rgba(230, 198, 126, .2); color: var(--ink); box-shadow: none; }
+.chip { background: rgba(255, 255, 255, .07); color: var(--ink); }
+.bar { background: rgba(255, 255, 255, .16); }
+h1 { text-shadow: 0 2px 12px rgba(0, 0, 0, .6); }
+.sub, .small, h3, .session-top, .back { text-shadow: 0 1px 6px rgba(0, 0, 0, .7); }
+.followwrap textarea { -webkit-backdrop-filter: none; backdrop-filter: none; }
+#toast { background: #f3eee2; color: #14110b; }
+
+/* 사진 속 작은 달·행성 위에 은은하게 깜빡이는 빛 */
+#sky .orb {
+  position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 246, 220, .75) 0, rgba(255, 246, 220, .22) 38%, transparent 70%);
+  animation: twinkle 4.2s ease-in-out infinite alternate;
+}
+#sky .orb:nth-of-type(2) { animation-duration: 3.1s; animation-delay: -1.3s; }
+#sky .orb:nth-of-type(3) { animation-duration: 5s; animation-delay: -2.4s; }
+@media (prefers-reduced-motion: reduce) { #sky .orb { animation: none; } }

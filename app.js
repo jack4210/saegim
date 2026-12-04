@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '11'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '12'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -1339,6 +1339,24 @@ document.addEventListener('input', (e) => {
 });
 
 window.addEventListener('hashchange', checkHash);
+
+// 밤하늘: 반짝이는 별을 흩뿌린다. 몇 개는 네 갈래로 빛나는 큰 별.
+function buildSky() {
+  const box = document.querySelector('#sky .stars');
+  if (!box) return;
+  let html = '';
+  for (let i = 0; i < 80; i++) {
+    const big = i < 7;
+    const size = big ? 3 : 1 + Math.random() * 1.8;
+    const left = (Math.random() * 100).toFixed(2);
+    const top = (Math.random() * (big ? 46 : 66)).toFixed(2);
+    const dur = (2.2 + Math.random() * 3.8).toFixed(2);
+    const delay = (-Math.random() * 6).toFixed(2);
+    html += `<i class="${big ? 'spark' : ''}" style="left:${left}%;top:${top}%;width:${size.toFixed(1)}px;height:${size.toFixed(1)}px;animation-duration:${dur}s;animation-delay:${delay}s"></i>`;
+  }
+  box.innerHTML = html;
+}
+buildSky();
 
 render();
 checkHash();
