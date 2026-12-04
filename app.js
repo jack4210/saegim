@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '10'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '11'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -13,9 +13,7 @@ const MODES = [['read', '보기'], ['blank', '빈칸 1'], ['blank2', '빈칸 2']
 function stepsFor(v, free) {
   if (free) return ['order'];
   if (v.box <= 0) return ['read', 'blank', 'blank2', 'order', 'initial'];
-  if (v.box === 1) return ['blank', 'blank2', 'initial'];
-  if (v.box === 2) return ['order', 'initial'];
-  return ['initial'];
+  return ['initial']; // 다시 보기
 }
 const SESSION_MAX = 10; // 한 번에 다시 보는 말씀 수
 const HINTS = {
@@ -24,7 +22,7 @@ const HINTS = {
   blank2: '이번에는 아까 보였던 말씀이 가려졌어요. 떠올린 뒤 눌러서 확인하세요.',
   order: '말씀 조각을 순서대로 눌러 이어 붙여 보세요.',
   initial: '네모 하나가 한 글자예요. 뒷말을 떠올린 뒤 눌러서 확인하세요.',
-  type: '띄어쓰기와 문장부호는 보지 않아요. 기억나는 만큼만 적어도 괜찮아요.',
+  type: '원하면 해 보는 마지막 확인이에요. 보지 않고 끝까지 적어 보세요. 띄어쓰기와 문장부호는 보지 않아요.',
 };
 const SKIP = /[\s\p{P}\p{S}]/u;
 
@@ -139,29 +137,27 @@ function weekInfo() {
   return { days, count: days.filter((d) => d.on).length };
 }
 
-const isWhole = (v) => v.box >= MAX_BOX;
+const isWhole = (v) => !!v.started && v.box >= 1; // 한 번 끝까지 외우면 새긴 말씀
 function dots(box) {
   let h = '<span class="dots">';
   for (let i = 1; i <= MAX_BOX; i++) h += `<i class="${i <= box ? 'on' : ''}"></i>`;
   return h + '</span>';
 }
 
-// 돌판: 단계가 오를수록 앞에서부터 글자가 새겨진다. fromBox를 주면 새로 새겨지는 부분이 움직인다.
-function tabletHtml(v, box, fromBox) {
+// 돌판: 외운 말씀은 온전히 새겨져 있다. carve를 주면 지금 막 새겨지는 것처럼 움직인다.
+function tabletHtml(v, carve) {
   const chars = [...v.text];
-  const total = chars.filter((c) => !/\s/.test(c)).length;
-  const upto = Math.round((total * box) / MAX_BOX);
-  const from = fromBox == null ? upto : Math.round((total * fromBox) / MAX_BOX);
-  const span = Math.max(1, upto - from);
+  const total = Math.max(1, chars.filter((c) => !/\s/.test(c)).length);
+  const whole = isWhole(v);
   let k = 0;
   const body = chars.map((c) => {
     if (/\s/.test(c)) return ' ';
     const i = k++;
-    if (i < from) return `<span class="cut">${esc(c)}</span>`;
-    if (i < upto) return `<span class="cut new" style="animation-delay:${Math.round(((i - from) / span) * 900)}ms">${esc(c)}</span>`;
-    return `<span class="faint">${esc(c)}</span>`;
+    if (!whole) return `<span class="faint">${esc(c)}</span>`;
+    if (carve) return `<span class="cut new" style="animation-delay:${Math.round((i / total) * 1400)}ms">${esc(c)}</span>`;
+    return `<span class="cut">${esc(c)}</span>`;
   }).join('');
-  return `<div class="tablet${box >= MAX_BOX ? ' whole' : ''}"><div class="tref">${esc(v.ref)}</div><div class="ttext">${body}</div></div>`;
+  return `<div class="tablet${whole ? ' whole' : ''}"><div class="tref">${esc(v.ref)}</div><div class="ttext">${body}</div></div>`;
 }
 
 /* ---------- 암송 세션 ---------- */
@@ -229,6 +225,8 @@ function stepDone(c, v) {
   return true;
 }
 
+const allStepsDone = (s, v) => s.steps.every((k) => s.states[k] && stepDone(s.states[k], v));
+
 // 지금 단계를 마쳤을 때: 다음 단계로 가거나, 마지막이면 이 말씀을 마친다.
 function nextStep() {
   const s = ui.session;
@@ -239,8 +237,7 @@ function nextStep() {
     setMode(s.steps[s.step]);
     return render();
   }
-  if (!stepDone(s.cur, v)) return toast('이 단계를 먼저 마쳐 주세요');
-  // 직접 입력으로 확인했으면 이 말씀을 마친다.
+  if (s.cur.mode === 'type' ? !allStepsDone(s, v) : !stepDone(s.cur, v)) return toast('이 단계를 먼저 마쳐 주세요');
   const next = s.cur.mode === 'type' ? s.steps.length : at + 1;
   if (next >= s.steps.length) return grade(!(s.peek && v.box > 0));
   s.reached = Math.max(s.reached, next);
@@ -269,7 +266,7 @@ function grade(pass) {
       v.box = Math.min(v.box + 1, MAX_BOX);
       v.due = addDays(today(), INTERVALS[v.box]);
       v.reviews = (v.reviews || 0) + 1;
-      reward = { id: v.id, from };
+      if (from === 0) reward = { id: v.id }; // 처음 외운 날에만 돌판을 보여 준다
     } else {
       // 한 단계만 내려가고(한 번만), 이번 세션 끝에 한 번 더 본다.
       if (v.box > 1 && !s.dropped.has(v.id)) { v.box -= 1; s.dropped.add(v.id); }
@@ -469,7 +466,6 @@ function viewToday() {
   const wait = waiting();
   const nw = todaysNew();
   const doneToday = S.days.includes(today());
-  const carving = S.verses.filter((v) => v.started && !isWhole(v)).length;
   const whole = S.verses.filter(isWhole).length;
   const todo = !!nw || rev.length > 0;
   const freeBtn = S.verses.length ? '<button class="btn ghost" data-act="free-all">자유 연습</button>' : '';
@@ -503,18 +499,16 @@ function viewToday() {
     <div class="card weekcard"><div class="weekhead"><b>이번 주 ${w.count}일</b><span class="small">빠진 날이 있어도 괜찮아요</span></div>${weekHtml(w)}</div>
     ${body}
     <div class="stats">
-      <div class="stat"><b>${carving}</b><span>새기는 중</span></div>
       <div class="stat"><b>${whole}</b><span>새긴 말씀</span></div>
+      <div class="stat"><b>${rev.length}</b><span>오늘 다시 볼 말씀</span></div>
       <div class="stat"><b>${wait.length}</b><span>기다리는 말씀</span></div>
     </div>`;
 }
 
 function verseItem(v) {
-  const t = today();
   let meta;
   if (!v.started) meta = '<span>기다리는 말씀</span><span></span>';
-  else if (isWhole(v)) meta = `<span>${dots(v.box)}새긴 말씀</span><span>${v.due <= t ? '오늘 다시 보기' : '다음 ' + esc(prettyDate(v.due))}</span>`;
-  else meta = `<span>${dots(v.box)}새기는 중</span><span>${v.due <= t ? '오늘 다시 보기' : '다음 ' + esc(prettyDate(v.due))}</span>`;
+  else meta = `<span>${isWhole(v) ? '새긴 말씀' : '새기는 중'}</span><span>${v.due <= today() ? '오늘 다시 보기' : '다시 보기 ' + esc(prettyDate(v.due))}</span>`;
   return `<button class="vitem" data-act="detail" data-id="${esc(v.id)}">
       <div class="ref">${esc(v.ref)}</div>
       <div class="txt">${esc(v.text)}</div>
@@ -525,8 +519,8 @@ function verseItem(v) {
 function viewVerses() {
   const groups = [
     ['새기는 중', S.verses.filter((v) => v.started && !isWhole(v))],
-    ['기다리는 말씀', waiting()],
     ['새긴 말씀', S.verses.filter(isWhole)],
+    ['기다리는 말씀', waiting()],
   ];
   const lists = groups.filter(([, list]) => list.length)
     .map(([title, list]) => `<h3>${title} <span>${list.length}</span></h3>${list.map(verseItem).join('')}`).join('');
@@ -539,13 +533,14 @@ function viewDetail() {
   const v = byId(ui.detail);
   let status;
   if (!v.started) status = '아직 열리지 않은 말씀이에요. 차례가 되면 오늘의 새김에 나와요.';
-  else if (isWhole(v)) status = `온전히 새긴 말씀이에요. ${v.due <= today() ? '오늘' : esc(prettyDate(v.due)) + '에'} 다시 만나요.`;
-  else status = `${MAX_BOX}번 중 ${v.box}번 새겼어요. ${v.due <= today() ? '오늘' : esc(prettyDate(v.due)) + '에'} 다시 만나요.`;
+  else if (!isWhole(v)) status = '새기는 중인 말씀이에요.';
+  else status = `새긴 말씀이에요. ${v.due <= today() ? '오늘' : esc(prettyDate(v.due)) + '에'} 가볍게 다시 봐요.`;
   return `<button class="back" data-act="back">‹ 구절</button>
-    ${tabletHtml(v, v.box)}
+    ${tabletHtml(v)}
     <p class="sub" style="text-align:center">${status}</p>
     <div class="stack" style="margin-top:16px">
-      <button class="btn primary" data-act="free-one" data-id="${esc(v.id)}">연습하기</button>
+      ${isWhole(v) ? `<button class="btn primary" data-act="card-open" data-id="${esc(v.id)}">말씀 카드 만들기</button>` : ''}
+      <button class="btn${isWhole(v) ? '' : ' primary'}" data-act="free-one" data-id="${esc(v.id)}">연습하기</button>
       <button class="btn" data-act="edit" data-id="${esc(v.id)}">수정</button>
     </div>`;
 }
@@ -582,13 +577,14 @@ function sessionTop(s, n) {
 function viewReward() {
   const s = ui.session;
   const v = byId(s.reward.id);
-  const whole = isWhole(v);
-  const title = !whole ? '한 줄 더 새겨졌어요' : s.reward.from >= MAX_BOX ? '여전히 선명해요' : '온전히 새겨졌어요';
-  const sub = whole ? '새긴 말씀에 담아 두었어요. 한 달 뒤에 다시 만나요.' : `${esc(prettyDate(v.due))}에 다시 만나요.`;
   return `${sessionTop(s, s.done)}
-    ${tabletHtml(v, v.box, s.reward.from)}
-    <div class="center" style="padding-top:14px"><div class="big">${title}</div><p class="sub">${sub}</p></div>
-    <button class="btn primary" data-act="next">${s.queue.length ? '다음' : '마치기'}</button>`;
+    ${tabletHtml(v, true)}
+    <div class="center" style="padding-top:14px"><div class="big">말씀이 새겨졌어요</div>
+      <p class="sub">새긴 말씀에 담아 두었어요. ${esc(prettyDate(v.due))}에 가볍게 다시 봐요.</p></div>
+    <div class="stack">
+      <button class="btn" data-act="card-open" data-id="${esc(v.id)}">말씀 카드 만들기</button>
+      <button class="btn primary" data-act="next">${s.queue.length ? '다음' : '마치기'}</button>
+    </div>`;
 }
 
 function viewSession() {
@@ -606,7 +602,7 @@ function viewSession() {
   const at = s.steps.indexOf(c.mode);
   const done = stepDone(c, v);
   const last = c.mode === 'type' || at === s.steps.length - 1;
-  const typeOpen = s.reached >= s.steps.length - 1;
+  const typeOpen = allStepsDone(s, v);
   // 연습 중인 말씀의 단계만 탭으로 보여 준다. 아직 열리지 않은 단계는 흐리게.
   const tabs = s.free ? MODES : MODES.filter(([k]) => s.steps.includes(k) || k === 'type');
   const modes = tabs.map(([k, label]) => {
@@ -627,7 +623,7 @@ function viewSession() {
     // 새 말씀은 보기 탭으로 돌아가 볼 수 있고, 복습에서는 '한 번 더 볼게요'로 말씀을 다시 본다.
     const side = done || (c.mode === 'type' && c.result) ? redoBtn
       : !s.steps.includes('read') && c.mode !== 'type' ? '<button class="btn" data-act="fail">한 번 더 볼게요</button>' : '';
-    gradeBtns = `<div class="row">${side}<button class="btn primary" id="step-next" data-act="pass" data-gate="1"${done ? '' : ' disabled'}>${label}</button></div>`;
+    gradeBtns = `<div class="row">${side}<button class="btn primary" id="step-next" data-act="pass" data-gate="1"${done || c.mode === 'type' ? '' : ' disabled'}>${label}</button></div>`;
   }
 
   let body, foot;
@@ -640,7 +636,7 @@ function viewSession() {
     } else {
       body = `<textarea id="typed" placeholder="말씀을 기억나는 대로 적어 보세요" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
         <p class="hint">${HINTS.type}</p>`;
-      foot = '<div class="row"><button class="btn primary" data-act="check">확인</button></div>';
+      foot = `<div class="row"><button class="btn primary" data-act="check">확인</button></div>${s.free ? '' : gradeBtns}`;
     }
   } else if (c.mode === 'read') {
     const f = c.follow;
@@ -710,17 +706,20 @@ function viewImport() {
 }
 
 function render(keepScroll) {
-  const full = !!ui.session || !!ui.pendingImport;
+  const full = !!ui.session || !!ui.pendingImport || !!ui.card;
+  if (ui.card && !byId(ui.card.id)) ui.card = null;
   document.body.classList.toggle('in-session', full);
   if (ui.detail && !byId(ui.detail)) ui.detail = null;
   let html;
-  if (ui.pendingImport) html = viewImport();
+  if (ui.card) html = viewCard();
+  else if (ui.pendingImport) html = viewImport();
   else if (ui.session) html = viewSession();
   else if (ui.tab === 'verses') html = ui.pick ? viewPicker() : ui.form ? viewForm() : ui.detail ? viewDetail() : viewVerses();
   else if (ui.tab === 'share') html = viewShare();
   else html = viewToday();
   $('#view').innerHTML = html;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  if (ui.card) drawCards();
   if (rec && !$('#follow')) stopMic(); // 보기 화면을 벗어나면 마이크를 끈다
   if (!keepScroll) window.scrollTo(0, 0);
 }
@@ -837,7 +836,7 @@ const ACTIONS = {
     const m = el.dataset.mode;
     if (!s.free) {
       const i = s.steps.indexOf(m);
-      if (i > s.reached || (m === 'type' && s.reached < s.steps.length - 1)) return toast('앞 단계를 먼저 마쳐 주세요');
+      if (i > s.reached || (m === 'type' && !allStepsDone(s, byId(s.queue[0])))) return toast('앞 단계를 먼저 마쳐 주세요');
       if (i >= 0) s.step = i;
     }
     setMode(m, s.free);
@@ -1145,6 +1144,187 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     ACTIONS['pick-search']();
   }
+});
+
+/* ---------- 말씀 카드: 새긴 말씀을 그림으로 저장 ---------- */
+
+const CARD_W = 1080, CARD_H = 1350;
+const CARD_FONT = '"AppleMyungjo", "Nanum Myeongjo", "Noto Serif KR", "Noto Serif CJK KR", "Batang", serif';
+const CARD_STYLES = [['돌판', drawStone], ['밤', drawNight], ['아침', drawDawn]];
+
+function rrect(ctx, x, y, w, h, rt, rb) {
+  ctx.beginPath();
+  ctx.moveTo(x + rt, y);
+  ctx.lineTo(x + w - rt, y); ctx.quadraticCurveTo(x + w, y, x + w, y + rt);
+  ctx.lineTo(x + w, y + h - rb); ctx.quadraticCurveTo(x + w, y + h, x + w - rb, y + h);
+  ctx.lineTo(x + rb, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - rb);
+  ctx.lineTo(x, y + rt); ctx.quadraticCurveTo(x, y, x + rt, y);
+  ctx.closePath();
+}
+
+function wrapLines(ctx, text, maxW) {
+  const lines = [];
+  let line = '';
+  text.trim().split(/\s+/).forEach((w) => {
+    const t = line ? line + ' ' + w : w;
+    if (!line || ctx.measureText(t).width <= maxW) line = t;
+    else { lines.push(line); line = w; }
+  });
+  if (line) lines.push(line);
+  return lines;
+}
+
+// 말씀을 상자 안에 들어가는 가장 큰 글씨로, 가운데에 놓는다.
+function drawVerse(ctx, text, box, color, edge) {
+  let size = 68, lines = [];
+  for (; size >= 22; size -= 2) {
+    ctx.font = `700 ${size}px ${CARD_FONT}`;
+    lines = wrapLines(ctx, text, box.w);
+    if (lines.length * size * 1.75 <= box.h) break;
+  }
+  const lh = size * 1.75;
+  const top = box.y + (box.h - lines.length * lh) / 2;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  lines.forEach((l, i) => {
+    const y = top + lh * (i + 0.5);
+    if (edge) { ctx.fillStyle = edge; ctx.fillText(l, box.x + box.w / 2, y + 2); }
+    ctx.fillStyle = color;
+    ctx.fillText(l, box.x + box.w / 2, y);
+  });
+}
+
+function drawLabel(ctx, text, y, size, color, spacing) {
+  ctx.font = `600 ${size}px ${CARD_FONT}`;
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if ('letterSpacing' in ctx) ctx.letterSpacing = `${spacing || 0}px`;
+  ctx.fillText(text, CARD_W / 2, y);
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+}
+
+function vgrad(ctx, y0, y1, stops) {
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  stops.forEach(([p, c]) => g.addColorStop(p, c));
+  return g;
+}
+
+// 돌판: 따뜻한 돌빛 바탕에 둥근 머리의 판, 새긴 듯한 글씨
+function drawStone(ctx, v) {
+  ctx.save();
+  ctx.fillStyle = vgrad(ctx, 0, CARD_H, [[0, '#e9e2d3'], [1, '#cdc3b0']]);
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  ctx.shadowColor = 'rgba(70, 58, 36, .28)'; ctx.shadowBlur = 46; ctx.shadowOffsetY = 16;
+  rrect(ctx, 110, 120, 860, 1110, 170, 36);
+  ctx.fillStyle = vgrad(ctx, 120, 1230, [[0, '#f3eee2'], [1, '#ddd4c2']]);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  rrect(ctx, 122, 132, 836, 1086, 160, 28);
+  ctx.strokeStyle = 'rgba(255, 255, 255, .7)'; ctx.lineWidth = 3; ctx.stroke();
+  drawVerse(ctx, v.text, { x: 190, y: 290, w: 700, h: 620 }, '#3d382f', 'rgba(255, 255, 255, .75)');
+  ctx.fillStyle = '#a2967f'; ctx.fillRect(500, 968, 80, 3);
+  drawLabel(ctx, v.ref, 1030, 40, '#5b5345', 1);
+  drawLabel(ctx, '새김', 1150, 26, '#a2967f', 14);
+  ctx.restore();
+}
+
+// 밤: 깊은 초록 바탕에 금빛 테두리
+function drawNight(ctx, v) {
+  ctx.save();
+  ctx.fillStyle = vgrad(ctx, 0, CARD_H, [[0, '#26432f'], [1, '#111e17']]);
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  const glow = ctx.createRadialGradient(540, 230, 0, 540, 230, 640);
+  glow.addColorStop(0, 'rgba(215, 181, 109, .22)'); glow.addColorStop(1, 'rgba(215, 181, 109, 0)');
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, CARD_W, CARD_H);
+  ctx.strokeStyle = 'rgba(215, 181, 109, .9)'; ctx.lineWidth = 2.5; ctx.strokeRect(56, 56, CARD_W - 112, CARD_H - 112);
+  ctx.strokeStyle = 'rgba(215, 181, 109, .4)'; ctx.lineWidth = 1.5; ctx.strokeRect(74, 74, CARD_W - 148, CARD_H - 148);
+  ctx.fillStyle = '#d7b56d';
+  ctx.beginPath(); ctx.moveTo(540, 196); ctx.lineTo(554, 210); ctx.lineTo(540, 224); ctx.lineTo(526, 210); ctx.closePath(); ctx.fill();
+  ctx.fillRect(420, 209, 84, 2); ctx.fillRect(576, 209, 84, 2);
+  drawVerse(ctx, v.text, { x: 170, y: 290, w: 740, h: 640 }, '#f4eddc');
+  ctx.fillStyle = 'rgba(215, 181, 109, .8)'; ctx.fillRect(500, 986, 80, 2);
+  drawLabel(ctx, v.ref, 1046, 40, '#d7b56d', 1);
+  drawLabel(ctx, '새김', 1196, 26, 'rgba(244, 237, 220, .55)', 14);
+  ctx.restore();
+}
+
+// 아침: 동틀 무렵 하늘과 들판
+function drawDawn(ctx, v) {
+  ctx.save();
+  ctx.fillStyle = vgrad(ctx, 0, CARD_H, [[0, '#f5c99c'], [0.42, '#f9ecda'], [1, '#dbe8e2']]);
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  const sun = ctx.createRadialGradient(540, 250, 0, 540, 250, 380);
+  sun.addColorStop(0, 'rgba(255, 255, 255, .95)'); sun.addColorStop(0.35, 'rgba(255, 250, 235, .55)'); sun.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = sun; ctx.fillRect(0, 0, CARD_W, 700);
+  const hill = (color, y0, c1y, c2y, y1) => {
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.moveTo(0, y0); ctx.bezierCurveTo(300, c1y, 720, c2y, CARD_W, y1);
+    ctx.lineTo(CARD_W, CARD_H); ctx.lineTo(0, CARD_H); ctx.closePath(); ctx.fill();
+  };
+  hill('#b4cbab', 1120, 1030, 1170, 1060);
+  hill('#8aae90', 1200, 1130, 1270, 1160);
+  hill('#648e74', 1280, 1235, 1320, 1250);
+  drawVerse(ctx, v.text, { x: 160, y: 240, w: 760, h: 610 }, '#26392e');
+  ctx.fillStyle = 'rgba(38, 57, 46, .45)'; ctx.fillRect(500, 902, 80, 2);
+  drawLabel(ctx, v.ref, 960, 40, '#3f5a49', 1);
+  drawLabel(ctx, '새김', 1304, 24, 'rgba(255, 255, 255, .92)', 14);
+  ctx.restore();
+}
+
+function drawCards() {
+  const v = ui.card && byId(ui.card.id);
+  if (!v) return;
+  const big = $('#card-big');
+  if (big) CARD_STYLES[ui.card.style][1](big.getContext('2d'), v);
+  document.querySelectorAll('canvas[data-thumb]').forEach((cv) => {
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(cv.width / CARD_W, 0, 0, cv.height / CARD_H, 0, 0);
+    CARD_STYLES[Number(cv.dataset.thumb)][1](ctx, v);
+  });
+}
+
+function viewCard() {
+  const v = byId(ui.card.id);
+  const thumbs = CARD_STYLES.map(([name], i) => `<button class="thumb${ui.card.style === i ? ' on' : ''}" data-act="card-pick" data-i="${i}">
+      <canvas width="216" height="270" data-thumb="${i}"></canvas><span>${name}</span></button>`).join('');
+  return `<button class="back" data-act="card-close">‹ 돌아가기</button>
+    <h1>말씀 카드</h1><p class="sub">${esc(v.ref)} · 마음에 드는 카드를 골라 저장하세요</p>
+    <canvas id="card-big" class="cardbig" width="${CARD_W}" height="${CARD_H}" aria-label="${esc(v.ref)} 말씀 카드"></canvas>
+    <div class="thumbs">${thumbs}</div>
+    <button class="btn primary" data-act="card-save">저장하기</button>
+    <p class="small" style="text-align:center;margin-top:10px">휴대폰에서는 공유 창이 열려요. ‘이미지 저장’을 누르면 사진첩에 담겨요.</p>`;
+}
+
+async function saveCard() {
+  const v = byId(ui.card.id);
+  const cv = $('#card-big');
+  const blob = await new Promise((resolve) => cv.toBlob(resolve, 'image/png'));
+  if (!blob) return toast('카드를 만들지 못했어요');
+  const name = `새김-${v.ref.replace(/[^0-9A-Za-z가-힣]+/g, '-')}.png`;
+  // 휴대폰: 공유 창(이미지 저장·카톡 등). PC: 파일로 내려받기.
+  if (window.matchMedia('(pointer: coarse)').matches && navigator.canShare) {
+    const file = new File([blob], name, { type: 'image/png' });
+    if (navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+  toast('카드를 저장했어요');
+}
+
+Object.assign(ACTIONS, {
+  'card-open'(el) { ui.card = { id: el.dataset.id, style: 0 }; render(); },
+  'card-pick'(el) { ui.card.style = Number(el.dataset.i); render(true); },
+  'card-close'() { ui.card = null; render(); },
+  'card-save'() { saveCard(); },
 });
 
 document.addEventListener('click', (e) => {
