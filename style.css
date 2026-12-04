@@ -513,3 +513,9 @@ h1 { text-shadow: 0 2px 12px rgba(0, 0, 0, .6); }
   100% { opacity: .8; transform: translate(-58%, -46%) scale(1.04); }
 }
 @media (prefers-reduced-motion: reduce) { #sky .moon, #sky .moon::before { animation: none; } }
+
+/* 말씀 카드: 세로로 긴 카드, 다섯 가지 */
+.cardbig.tall { max-width: 300px; }
+.thumbs.five { gap: 8px; }
+.thumbs.five .thumb { width: 18%; max-width: 70px; }
+.thumbs.five .thumb span { font-size: 12px; margin-top: 6px; }

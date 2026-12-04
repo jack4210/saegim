@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '15'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '16'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -1146,20 +1146,30 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-/* ---------- 말씀 카드: 새긴 말씀을 그림으로 저장 ---------- */
+/* ---------- 말씀 카드: 같은 사진을 다섯 가지 느낌으로 ---------- */
 
-const CARD_W = 1080, CARD_H = 1350;
-const CARD_FONT = '"AppleMyungjo", "Nanum Myeongjo", "Noto Serif KR", "Noto Serif CJK KR", "Batang", serif';
-const CARD_STYLES = [['돌판', drawStone], ['밤', drawNight], ['아침', drawDawn]];
+const CARD_W = 1080, CARD_H = 1920;
+const CARD_SERIF = '"AppleMyungjo", "Nanum Myeongjo", "Noto Serif KR", "Noto Serif CJK KR", "Batang", serif';
+const CARD_SANS = '-apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif';
+const CARD_STYLES = [['여백', drawPlain], ['한 켠', drawCorner], ['안개', drawMist], ['밤', drawDusk], ['한 장', drawFrame]];
+const PAPER = '#f3f1ea', INK = '#23211d', GREY = '#8c887f';
+const PHOTO_KEY = 'saegim.photo'; // 내가 고른 카드 사진(이 기기에만 저장)
 
-function rrect(ctx, x, y, w, h, rt, rb) {
-  ctx.beginPath();
-  ctx.moveTo(x + rt, y);
-  ctx.lineTo(x + w - rt, y); ctx.quadraticCurveTo(x + w, y, x + w, y + rt);
-  ctx.lineTo(x + w, y + h - rb); ctx.quadraticCurveTo(x + w, y + h, x + w - rb, y + h);
-  ctx.lineTo(x + rb, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - rb);
-  ctx.lineTo(x, y + rt); ctx.quadraticCurveTo(x, y, x + rt, y);
-  ctx.closePath();
+/* 카드 사진: 내가 고른 사진이 있으면 그것, 없으면 기본 사진 */
+let cardImg = null, cardImgSrc = '', cardImgFailed = '', memPhoto = '';
+function photoSrc() {
+  if (memPhoto) return memPhoto;
+  try { return localStorage.getItem(PHOTO_KEY) || 'bg.webp'; } catch (e) { return 'bg.webp'; }
+}
+function loadCardPhoto() {
+  const src = photoSrc();
+  if (cardImg && cardImgSrc === src) return Promise.resolve(cardImg);
+  return new Promise((resolve) => {
+    const im = new Image();
+    im.onload = () => { cardImg = im; cardImgSrc = src; cardImgFailed = ''; resolve(im); };
+    im.onerror = () => { cardImgFailed = src; resolve(null); };
+    im.src = src;
+  });
 }
 
 function wrapLines(ctx, text, maxW) {
@@ -1174,34 +1184,42 @@ function wrapLines(ctx, text, maxW) {
   return lines;
 }
 
-// 말씀을 상자 안에 들어가는 가장 큰 글씨로, 가운데에 놓는다.
-function drawVerse(ctx, text, box, color, edge) {
-  let size = 68, lines = [];
+// 말씀을 상자 안에 들어가는 가장 큰 글씨로 놓는다. o: {max, align, valign, lh}
+function drawVerse(ctx, text, box, color, o = {}) {
+  const lhk = o.lh || 1.8;
+  let size = o.max || 72, lines = [];
   for (; size >= 22; size -= 2) {
-    ctx.font = `700 ${size}px ${CARD_FONT}`;
+    ctx.font = `600 ${size}px ${CARD_SERIF}`;
     lines = wrapLines(ctx, text, box.w);
-    if (lines.length * size * 1.75 <= box.h) break;
+    if (lines.length * size * lhk <= box.h) break;
   }
-  const lh = size * 1.75;
-  const top = box.y + (box.h - lines.length * lh) / 2;
-  ctx.textAlign = 'center';
+  const lh = size * lhk;
+  const top = o.valign === 'top' ? box.y : box.y + (box.h - lines.length * lh) / 2;
+  const left = o.align === 'left';
+  ctx.textAlign = left ? 'left' : 'center';
   ctx.textBaseline = 'middle';
-  lines.forEach((l, i) => {
-    const y = top + lh * (i + 0.5);
-    if (edge) { ctx.fillStyle = edge; ctx.fillText(l, box.x + box.w / 2, y + 2); }
-    ctx.fillStyle = color;
-    ctx.fillText(l, box.x + box.w / 2, y);
-  });
+  ctx.fillStyle = color;
+  lines.forEach((l, i) => ctx.fillText(l, left ? box.x : box.x + box.w / 2, top + lh * (i + 0.5)));
+  return { top, bottom: top + lines.length * lh, size };
 }
 
-function drawLabel(ctx, text, y, size, color, spacing) {
-  ctx.font = `600 ${size}px ${CARD_FONT}`;
+function txt(ctx, text, x, y, size, color, o = {}) {
+  ctx.font = `${o.weight || 400} ${size}px ${o.serif ? CARD_SERIF : CARD_SANS}`;
   ctx.fillStyle = color;
-  ctx.textAlign = 'center';
+  ctx.textAlign = o.align || 'center';
   ctx.textBaseline = 'middle';
-  if ('letterSpacing' in ctx) ctx.letterSpacing = `${spacing || 0}px`;
-  ctx.fillText(text, CARD_W / 2, y);
+  if ('letterSpacing' in ctx) ctx.letterSpacing = `${o.spacing || 0}px`;
+  ctx.fillText(text, x, y);
   if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+}
+
+// 사진을 상자에 꽉 차게(넘치는 부분은 잘라서) 그린다.
+function cover(ctx, img, x, y, w, h) {
+  if (!img) { ctx.fillStyle = '#1b1d24'; ctx.fillRect(x, y, w, h); return; }
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  const s = Math.max(w / iw, h / ih);
+  const sw = w / s, sh = h / s;
+  ctx.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, x, y, w, h);
 }
 
 function vgrad(ctx, y0, y1, stops) {
@@ -1210,90 +1228,142 @@ function vgrad(ctx, y0, y1, stops) {
   return g;
 }
 
-// 돌판: 따뜻한 돌빛 바탕에 둥근 머리의 판, 새긴 듯한 글씨
-function drawStone(ctx, v) {
+function cardDate(v) {
+  const [y, m, d] = (v.started || today()).split('-').map(Number);
+  return `${y}. ${m}. ${d}`;
+}
+const BRAND = '새김';
+
+// 여백: 사진 없이 종이 위에 말씀만
+function drawPlain(ctx, v) {
   ctx.save();
-  ctx.fillStyle = vgrad(ctx, 0, CARD_H, [[0, '#e9e2d3'], [1, '#cdc3b0']]);
-  ctx.fillRect(0, 0, CARD_W, CARD_H);
-  ctx.shadowColor = 'rgba(70, 58, 36, .28)'; ctx.shadowBlur = 46; ctx.shadowOffsetY = 16;
-  rrect(ctx, 110, 120, 860, 1110, 170, 36);
-  ctx.fillStyle = vgrad(ctx, 120, 1230, [[0, '#f3eee2'], [1, '#ddd4c2']]);
-  ctx.fill();
+  ctx.fillStyle = PAPER; ctx.fillRect(0, 0, CARD_W, CARD_H);
+  const r = drawVerse(ctx, v.text, { x: 130, y: 520, w: 820, h: 760 }, INK);
+  ctx.fillStyle = GREY; ctx.fillRect(510, r.bottom + 34, 60, 2);
+  txt(ctx, v.ref, 540, r.bottom + 92, 38, GREY);
+  txt(ctx, cardDate(v), 540, 1716, 30, '#aaa69c', { spacing: 2 });
+  txt(ctx, BRAND, 540, 1790, 30, '#b9b5ab', { serif: true, spacing: 16 });
+  ctx.restore();
+}
+
+// 한 켠: 왼쪽 위에 말씀, 오른쪽 아래에 사진
+function drawCorner(ctx, v, img) {
+  ctx.save();
+  ctx.fillStyle = PAPER; ctx.fillRect(0, 0, CARD_W, CARD_H);
+  txt(ctx, cardDate(v), 110, 150, 32, INK, { align: 'left', spacing: 2 });
+  const r = drawVerse(ctx, v.text, { x: 110, y: 240, w: 860, h: 560 }, INK, { align: 'left', valign: 'top', max: 64 });
+  txt(ctx, v.ref, 110, r.bottom + 56, 38, GREY, { align: 'left' });
+  cover(ctx, img, 500, 990, 470, 760);
+  txt(ctx, BRAND, 110, 1716, 30, '#b9b5ab', { serif: true, align: 'left', spacing: 16 });
+  ctx.restore();
+}
+
+// 안개: 위쪽은 안개처럼 밝고, 아래로 갈수록 사진이 드러난다
+function drawMist(ctx, v, img) {
+  ctx.save();
+  ctx.fillStyle = '#e9e7e1'; ctx.fillRect(0, 0, CARD_W, CARD_H);
+  cover(ctx, img, 0, 640, CARD_W, CARD_H - 640);
+  ctx.fillStyle = vgrad(ctx, 638, 1180, [[0, 'rgba(233, 231, 225, 1)'], [0.12, 'rgba(233, 231, 225, .96)'], [0.45, 'rgba(228, 226, 220, .6)'], [1, 'rgba(226, 224, 218, 0)']]);
+  ctx.fillRect(0, 638, CARD_W, 542);
+  ctx.fillStyle = vgrad(ctx, 1560, CARD_H, [[0, 'rgba(0, 0, 0, 0)'], [1, 'rgba(0, 0, 0, .45)']]);
+  ctx.fillRect(0, 1560, CARD_W, CARD_H - 1560);
+  txt(ctx, cardDate(v), 540, 150, 32, INK, { spacing: 2 });
+  const r = drawVerse(ctx, v.text, { x: 130, y: 220, w: 820, h: 440 }, INK, { max: 60 });
+  txt(ctx, v.ref, 540, r.bottom + 50, 36, '#6f6b63');
+  txt(ctx, BRAND, 540, 1800, 30, 'rgba(255, 255, 255, .75)', { serif: true, spacing: 16 });
+  ctx.restore();
+}
+
+// 밤: 위에는 사진, 아래 어둠 속에 흰 말씀
+function drawDusk(ctx, v, img) {
+  ctx.save();
+  ctx.fillStyle = '#07080c'; ctx.fillRect(0, 0, CARD_W, CARD_H);
+  cover(ctx, img, 0, 0, CARD_W, 1180);
+  ctx.fillStyle = 'rgba(4, 5, 9, .22)'; ctx.fillRect(0, 0, CARD_W, 1180);
+  ctx.fillStyle = vgrad(ctx, 760, 1182, [[0, 'rgba(7, 8, 12, 0)'], [1, 'rgba(7, 8, 12, 1)']]);
+  ctx.fillRect(0, 760, CARD_W, 424);
+  txt(ctx, cardDate(v), 540, 150, 32, 'rgba(255, 255, 255, .85)', { spacing: 2 });
+  const r = drawVerse(ctx, v.text, { x: 130, y: 1170, w: 820, h: 440 }, '#f6f2e8', { max: 60 });
+  txt(ctx, v.ref, 540, r.bottom + 50, 36, 'rgba(246, 242, 232, .62)');
+  txt(ctx, BRAND, 540, 1800, 30, 'rgba(246, 242, 232, .45)', { serif: true, spacing: 16 });
+  ctx.restore();
+}
+
+// 한 장: 살짝 기울어진 즉석사진 한 장
+function drawFrame(ctx, v, img) {
+  ctx.save();
+  ctx.fillStyle = '#f1f0ea'; ctx.fillRect(0, 0, CARD_W, CARD_H);
+  ctx.save();
+  ctx.translate(540, 870);
+  ctx.rotate(-2.2 * Math.PI / 180);
+  ctx.shadowColor = 'rgba(40, 36, 28, .22)'; ctx.shadowBlur = 50; ctx.shadowOffsetY = 22;
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(-440, -540, 880, 1080);
   ctx.shadowColor = 'transparent';
-  rrect(ctx, 122, 132, 836, 1086, 160, 28);
-  ctx.strokeStyle = 'rgba(255, 255, 255, .7)'; ctx.lineWidth = 3; ctx.stroke();
-  drawVerse(ctx, v.text, { x: 190, y: 290, w: 700, h: 620 }, '#3d382f', 'rgba(255, 255, 255, .75)');
-  ctx.fillStyle = '#a2967f'; ctx.fillRect(500, 968, 80, 3);
-  drawLabel(ctx, v.ref, 1030, 40, '#5b5345', 1);
-  drawLabel(ctx, '새김', 1150, 26, '#a2967f', 14);
+  cover(ctx, img, -400, -500, 800, 760);
+  const r = drawVerse(ctx, v.text, { x: -390, y: 286, w: 780, h: 168 }, INK, { max: 40, lh: 1.6 });
+  txt(ctx, v.ref, 0, Math.min(r.bottom + 26, 506), 26, GREY);
   ctx.restore();
-}
-
-// 밤: 깊은 초록 바탕에 금빛 테두리
-function drawNight(ctx, v) {
-  ctx.save();
-  ctx.fillStyle = vgrad(ctx, 0, CARD_H, [[0, '#26432f'], [1, '#111e17']]);
-  ctx.fillRect(0, 0, CARD_W, CARD_H);
-  const glow = ctx.createRadialGradient(540, 230, 0, 540, 230, 640);
-  glow.addColorStop(0, 'rgba(215, 181, 109, .22)'); glow.addColorStop(1, 'rgba(215, 181, 109, 0)');
-  ctx.fillStyle = glow; ctx.fillRect(0, 0, CARD_W, CARD_H);
-  ctx.strokeStyle = 'rgba(215, 181, 109, .9)'; ctx.lineWidth = 2.5; ctx.strokeRect(56, 56, CARD_W - 112, CARD_H - 112);
-  ctx.strokeStyle = 'rgba(215, 181, 109, .4)'; ctx.lineWidth = 1.5; ctx.strokeRect(74, 74, CARD_W - 148, CARD_H - 148);
-  ctx.fillStyle = '#d7b56d';
-  ctx.beginPath(); ctx.moveTo(540, 196); ctx.lineTo(554, 210); ctx.lineTo(540, 224); ctx.lineTo(526, 210); ctx.closePath(); ctx.fill();
-  ctx.fillRect(420, 209, 84, 2); ctx.fillRect(576, 209, 84, 2);
-  drawVerse(ctx, v.text, { x: 170, y: 290, w: 740, h: 640 }, '#f4eddc');
-  ctx.fillStyle = 'rgba(215, 181, 109, .8)'; ctx.fillRect(500, 986, 80, 2);
-  drawLabel(ctx, v.ref, 1046, 40, '#d7b56d', 1);
-  drawLabel(ctx, '새김', 1196, 26, 'rgba(244, 237, 220, .55)', 14);
-  ctx.restore();
-}
-
-// 아침: 동틀 무렵 하늘과 들판
-function drawDawn(ctx, v) {
-  ctx.save();
-  ctx.fillStyle = vgrad(ctx, 0, CARD_H, [[0, '#f5c99c'], [0.42, '#f9ecda'], [1, '#dbe8e2']]);
-  ctx.fillRect(0, 0, CARD_W, CARD_H);
-  const sun = ctx.createRadialGradient(540, 250, 0, 540, 250, 380);
-  sun.addColorStop(0, 'rgba(255, 255, 255, .95)'); sun.addColorStop(0.35, 'rgba(255, 250, 235, .55)'); sun.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  ctx.fillStyle = sun; ctx.fillRect(0, 0, CARD_W, 700);
-  const hill = (color, y0, c1y, c2y, y1) => {
-    ctx.fillStyle = color;
-    ctx.beginPath(); ctx.moveTo(0, y0); ctx.bezierCurveTo(300, c1y, 720, c2y, CARD_W, y1);
-    ctx.lineTo(CARD_W, CARD_H); ctx.lineTo(0, CARD_H); ctx.closePath(); ctx.fill();
-  };
-  hill('#b4cbab', 1120, 1030, 1170, 1060);
-  hill('#8aae90', 1200, 1130, 1270, 1160);
-  hill('#648e74', 1280, 1235, 1320, 1250);
-  drawVerse(ctx, v.text, { x: 160, y: 240, w: 760, h: 610 }, '#26392e');
-  ctx.fillStyle = 'rgba(38, 57, 46, .45)'; ctx.fillRect(500, 902, 80, 2);
-  drawLabel(ctx, v.ref, 960, 40, '#3f5a49', 1);
-  drawLabel(ctx, '새김', 1304, 24, 'rgba(255, 255, 255, .92)', 14);
+  txt(ctx, cardDate(v), 540, 1716, 30, '#aaa69c', { spacing: 2 });
+  txt(ctx, BRAND, 540, 1790, 30, '#b9b5ab', { serif: true, spacing: 16 });
   ctx.restore();
 }
 
 function drawCards() {
   const v = ui.card && byId(ui.card.id);
   if (!v) return;
+  const src = photoSrc();
+  if (cardImgSrc !== src && cardImgFailed !== src) {
+    loadCardPhoto().then(() => { if (ui.card) drawCards(); }); // 사진이 준비되면 다시 그린다
+  }
+  const img = cardImgSrc === src ? cardImg : null;
   const big = $('#card-big');
-  if (big) CARD_STYLES[ui.card.style][1](big.getContext('2d'), v);
+  if (big) CARD_STYLES[ui.card.style][1](big.getContext('2d'), v, img);
   document.querySelectorAll('canvas[data-thumb]').forEach((cv) => {
     const ctx = cv.getContext('2d');
     ctx.setTransform(cv.width / CARD_W, 0, 0, cv.height / CARD_H, 0, 0);
-    CARD_STYLES[Number(cv.dataset.thumb)][1](ctx, v);
+    CARD_STYLES[Number(cv.dataset.thumb)][1](ctx, v, img);
   });
 }
 
 function viewCard() {
   const v = byId(ui.card.id);
+  const custom = photoSrc() !== 'bg.webp';
   const thumbs = CARD_STYLES.map(([name], i) => `<button class="thumb${ui.card.style === i ? ' on' : ''}" data-act="card-pick" data-i="${i}">
-      <canvas width="216" height="270" data-thumb="${i}"></canvas><span>${name}</span></button>`).join('');
+      <canvas width="162" height="288" data-thumb="${i}"></canvas><span>${name}</span></button>`).join('');
   return `<button class="back" data-act="card-close">‹ 돌아가기</button>
-    <h1>말씀 카드</h1><p class="sub">${esc(v.ref)} · 마음에 드는 카드를 골라 저장하세요</p>
-    <canvas id="card-big" class="cardbig" width="${CARD_W}" height="${CARD_H}" aria-label="${esc(v.ref)} 말씀 카드"></canvas>
-    <div class="thumbs">${thumbs}</div>
-    <button class="btn primary" data-act="card-save">저장하기</button>
-    <p class="small" style="text-align:center;margin-top:10px">휴대폰에서는 공유 창이 열려요. ‘이미지 저장’을 누르면 사진첩에 담겨요.</p>`;
+    <h1>말씀 카드</h1><p class="sub">${esc(v.ref)} · 같은 사진, 다섯 가지 느낌</p>
+    <canvas id="card-big" class="cardbig tall" width="${CARD_W}" height="${CARD_H}" aria-label="${esc(v.ref)} 말씀 카드"></canvas>
+    <div class="thumbs five">${thumbs}</div>
+    <div class="stack">
+      <button class="btn primary" data-act="card-save">저장하기</button>
+      <div class="row" style="margin-top:0">
+        <button class="btn" data-act="card-photo">내 사진으로 바꾸기</button>
+        ${custom ? '<button class="btn ghost" data-act="card-photo-reset">기본 사진</button>' : ''}
+      </div>
+    </div>
+    <input type="file" id="card-file" accept="image/*" hidden>
+    <p class="small" style="text-align:center;margin-top:10px">휴대폰에서는 공유 창이 열려요. ‘이미지 저장’을 누르면 사진첩에 담겨요. 고른 사진은 이 기기에만 저장돼요.</p>`;
+}
+
+// 고른 사진을 적당한 크기로 줄여 이 기기에 저장해 둔다.
+function useCardPhoto(file) {
+  const url = URL.createObjectURL(file);
+  const im = new Image();
+  im.onload = () => {
+    const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(im.naturalWidth * k);
+    cv.height = Math.round(im.naturalHeight * k);
+    cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+    URL.revokeObjectURL(url);
+    const data = cv.toDataURL('image/jpeg', 0.86);
+    memPhoto = '';
+    try { localStorage.setItem(PHOTO_KEY, data); }
+    catch (e) { memPhoto = data; toast('사진이 커서 이번에만 쓸 수 있어요'); }
+    render(true);
+  };
+  im.onerror = () => { URL.revokeObjectURL(url); toast('사진을 열지 못했어요'); };
+  im.src = url;
 }
 
 async function saveCard() {
@@ -1325,6 +1395,16 @@ Object.assign(ACTIONS, {
   'card-pick'(el) { ui.card.style = Number(el.dataset.i); render(true); },
   'card-close'() { ui.card = null; render(); },
   'card-save'() { saveCard(); },
+  'card-photo'() { const f = $('#card-file'); if (f) f.click(); },
+  'card-photo-reset'() {
+    memPhoto = '';
+    try { localStorage.removeItem(PHOTO_KEY); } catch (e) { /* 무시 */ }
+    render(true);
+  },
+});
+
+document.addEventListener('change', (e) => {
+  if (e.target && e.target.id === 'card-file' && e.target.files && e.target.files[0]) useCardPhoto(e.target.files[0]);
 });
 
 document.addEventListener('click', (e) => {
