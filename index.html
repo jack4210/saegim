@@ -15,7 +15,24 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="sky" aria-hidden="true"><div class="scene"><div class="moon"></div><i class="orb" style="left:28.5%;top:24.1%"></i><i class="orb" style="left:71.7%;top:36.1%"></i><i class="orb" style="left:86.5%;top:11.5%"></i></div><div class="stars"></div></div>
+<div id="sky" aria-hidden="true"><div class="scene"><div class="moon"><svg viewBox="0 0 100 100" width="100%" height="100%">
+<defs>
+<radialGradient id="moon-lit" cx="34%" cy="42%" r="78%"><stop offset="0" stop-color="#fffdf3"/><stop offset=".55" stop-color="#f1e9cd"/><stop offset="1" stop-color="#cbbf9b"/></radialGradient>
+<filter id="moon-blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="1.6"/></filter>
+<filter id="moon-soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="3.2"/></filter>
+<clipPath id="moon-disc"><circle cx="50" cy="50" r="46"/></clipPath>
+<mask id="moon-phase"><rect width="100" height="100" fill="#fff"/><circle cx="94" cy="37" r="50" fill="#000" filter="url(#moon-soft)"/></mask>
+</defs>
+<circle cx="50" cy="50" r="46" fill="#232a3a" opacity=".5"/>
+<g clip-path="url(#moon-disc)"><g mask="url(#moon-phase)">
+<circle cx="50" cy="50" r="46" fill="url(#moon-lit)"/>
+<g filter="url(#moon-blur)" fill="#8d8466">
+<ellipse cx="27" cy="34" rx="11" ry="9" opacity=".42"/><ellipse cx="38" cy="52" rx="9" ry="12" opacity=".36"/><ellipse cx="22" cy="58" rx="7" ry="9" opacity=".34"/><ellipse cx="33" cy="74" rx="10" ry="6" opacity=".3"/><ellipse cx="45" cy="28" rx="6" ry="5" opacity=".3"/><ellipse cx="16" cy="44" rx="4" ry="6" opacity=".3"/>
+</g>
+<g fill="none" stroke="#fffdf3" stroke-width=".9" opacity=".55"><circle cx="30" cy="84" r="3.2"/><circle cx="46" cy="66" r="2.2"/><circle cx="14" cy="70" r="1.8"/><circle cx="36" cy="18" r="2"/></g>
+<g fill="#8d8466" opacity=".35"><circle cx="30.6" cy="84.6" r="2.3"/><circle cx="46.4" cy="66.4" r="1.5"/><circle cx="36.4" cy="18.4" r="1.3"/></g>
+</g></g>
+</svg></div><i class="orb" style="left:28.5%;top:24.1%"></i><i class="orb" style="left:71.7%;top:36.1%"></i><i class="orb" style="left:86.5%;top:11.5%"></i></div><div class="stars"></div></div>
 <main id="view"></main>
 <nav id="tabs">
   <button data-act="tab" data-tab="today">오늘</button>
