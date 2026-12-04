@@ -377,3 +377,7 @@ h3 span { font-weight: 400; }
 }
 .followfoot .mic.on { background: var(--accent); color: var(--accent-ink); }
 @media (prefers-reduced-motion: reduce) { .fcaret { animation: none; } }
+
+/* 단계 탭: 마친 단계는 초록, 아직 열리지 않은 단계는 흐리게 */
+.modes button.did { color: var(--accent); font-weight: 600; }
+.modes button.locked { opacity: .35; }

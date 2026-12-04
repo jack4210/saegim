@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '9'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '10'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -192,12 +192,15 @@ function startCard() {
   s.steps = stepsFor(v, s.free);
   s.step = 0;
   s.peek = false;
-  s.readDone = false;
+  s.states = {}; // 단계별 진행 상태. 이전 단계로 돌아가면 마친 화면이 그대로 보인다.
+  s.reached = 0; // 지금까지 열린 마지막 단계
   setMode(s.steps[0]);
 }
 
-function setMode(mode) {
+// fresh가 아니면 그 단계에서 하던(또는 마친) 상태를 그대로 다시 보여 준다.
+function setMode(mode, fresh) {
   const s = ui.session;
+  if (!fresh && s.states[mode]) { s.cur = s.states[mode]; return; }
   const toks = tokens(byId(s.queue[0]).text);
   let hidden = new Set();
   let order = null;
@@ -213,6 +216,17 @@ function setMode(mode) {
     order = { chunks, cards, used: new Set(), placed: 0, wrong: -1, hint: false };
   }
   s.cur = { mode, hidden, revealed: new Set(), result: null, order, follow: { typed: '', spoken: '', interim: '', done: false } };
+  s.states[mode] = s.cur;
+}
+
+// 이 단계를 끝까지 했는가: 말씀을 다 채움 / 가린 곳을 모두 확인 / 조각을 다 이어 붙임 / 거의 맞게 적음
+function stepDone(c, v) {
+  if (c.mode === 'read') return c.follow.done;
+  if (c.mode === 'blank' || c.mode === 'blank2') return [...c.hidden].every((i) => c.revealed.has(i));
+  if (c.mode === 'initial') return tokens(v.text).every((t, i) => [...t].length < 2 || c.revealed.has(i));
+  if (c.mode === 'order') return c.order.placed >= c.order.chunks.length;
+  if (c.mode === 'type') return !!c.result && c.result.score >= 0.9;
+  return true;
 }
 
 // 지금 단계를 마쳤을 때: 다음 단계로 가거나, 마지막이면 이 말씀을 마친다.
@@ -220,24 +234,26 @@ function nextStep() {
   const s = ui.session;
   const v = byId(s.queue[0]);
   if (s.free) return grade(true);
-  if (s.cur.mode === 'read' && readGated(s)) {
-    if (!s.cur.follow.done) return toast('말씀을 끝까지 채워 주세요');
-    s.readDone = true;
-  }
   const at = s.steps.indexOf(s.cur.mode);
-  // 직접 입력으로 확인했으면 남은 단계를 건너뛴다. 잠깐 보기만 한 경우는 하던 단계로 돌아간다.
-  const next = s.cur.mode === 'type' ? s.steps.length : at >= 0 ? at + 1 : s.step;
+  if (at < 0 && s.cur.mode !== 'type') { // 복습 중 잠깐 본 뒤에는 하던 단계로 돌아간다
+    setMode(s.steps[s.step]);
+    return render();
+  }
+  if (!stepDone(s.cur, v)) return toast('이 단계를 먼저 마쳐 주세요');
+  // 직접 입력으로 확인했으면 이 말씀을 마친다.
+  const next = s.cur.mode === 'type' ? s.steps.length : at + 1;
   if (next >= s.steps.length) return grade(!(s.peek && v.box > 0));
+  s.reached = Math.max(s.reached, next);
   s.step = next;
   setMode(s.steps[next]);
   render();
 }
 
-// '한 번 더 볼게요': 말씀을 다시 보여 준다. 새 말씀은 처음 단계부터, 복습은 하던 단계부터 이어 간다.
+// 복습 중 '한 번 더 볼게요': 말씀을 다시 보여 주고, 하던 단계로 돌아간다. 이 말씀은 세션 끝에 한 번 더 나온다.
 function peek() {
   const s = ui.session;
   s.peek = true;
-  setMode('read');
+  setMode('read', true);
   render();
 }
 
@@ -312,7 +328,6 @@ function compare(orig, typed) {
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
-const readGated = (s) => !s.free && s.steps[0] === 'read' && !s.readDone;
 
 // 말씀 위에 바로 적는다: 적은 글자가 흐린 말씀 자리에 그대로 놓인다(띄어쓰기·문장부호는 알아서 건너뜀).
 // 소리 내어 읽은 부분은 알아들은 글자만 채워진다.
@@ -347,7 +362,7 @@ function followHint(f) {
     const heard = `${f.spoken} ${f.interim}`.trim();
     return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요.';
   }
-  const gate = ui.session && readGated(ui.session) ? ' 끝까지 채우면 다음으로 넘어가요.' : '';
+  const gate = ui.session && !ui.session.free && ui.session.steps.includes('read') ? ' 끝까지 채우면 다음으로 넘어가요.' : '';
   return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요.' : '말씀을 눌러 그 위에 따라 적어 보세요.') + gate;
 }
 
@@ -360,9 +375,11 @@ function updateFollow() {
   const input = $('#follow-in');
   if (input) f.typed = input.value;
   const r = followState(byId(s.queue[0]).text, f);
-  box.innerHTML = r.html;
+  const was = f.done;
   f.done = r.done;
-  const nextBtn = $('#read-next');
+  if (f.done && !was) return render(true); // 다 채웠으면 화면을 다시 그려 버튼을 연다(키보드도 내려간다)
+  box.innerHTML = r.html;
+  const nextBtn = $('#step-next');
   if (nextBtn && nextBtn.dataset.gate) nextBtn.disabled = !f.done;
   box.classList.toggle('done', f.done);
   const hint = $('#follow-hint');
@@ -586,22 +603,40 @@ function viewSession() {
   }
   const v = byId(s.queue[0]);
   const c = s.cur;
-  const modes = MODES.map(([k, label]) => `<button data-act="mode" data-mode="${k}" class="${c.mode === k ? 'on' : ''}">${label}</button>`).join('');
   const at = s.steps.indexOf(c.mode);
+  const done = stepDone(c, v);
   const last = c.mode === 'type' || at === s.steps.length - 1;
+  const typeOpen = s.reached >= s.steps.length - 1;
+  // 연습 중인 말씀의 단계만 탭으로 보여 준다. 아직 열리지 않은 단계는 흐리게.
+  const tabs = s.free ? MODES : MODES.filter(([k]) => s.steps.includes(k) || k === 'type');
+  const modes = tabs.map(([k, label]) => {
+    const i = s.steps.indexOf(k);
+    const locked = !s.free && (k === 'type' ? !typeOpen : i > s.reached);
+    const did = !s.free && k !== c.mode && s.states[k] && stepDone(s.states[k], v);
+    return `<button data-act="mode" data-mode="${k}" class="${c.mode === k ? 'on' : ''}${locked ? ' locked' : ''}${did ? ' did' : ''}">${label}</button>`;
+  }).join('');
   const stepLabel = !s.free && at >= 0 && s.steps.length > 1 ? `<span class="stepno">${at + 1} / ${s.steps.length} 단계</span>` : '';
+  const redoBtn = `<button class="btn" data-act="redo">${c.mode === 'type' ? '다시 적어 보기' : '다시 하기'}</button>`;
   let gradeBtns;
-  if (s.free) gradeBtns = '<div class="row"><button class="btn primary" data-act="pass">다음</button></div>';
-  else if (c.mode === 'read') gradeBtns = `<div class="row"><button class="btn primary" id="read-next" data-act="pass"${readGated(s) ? ' data-gate="1"' : ''}${readGated(s) && !c.follow.done ? ' disabled' : ''}>${at >= 0 ? '읽었어요' : '다시 해 볼게요'}</button></div>`;
-  else gradeBtns = `<div class="row"><button class="btn" data-act="fail">한 번 더 볼게요</button><button class="btn primary" data-act="pass">${last ? '외웠어요' : '다음 단계'}</button></div>`;
+  if (s.free) {
+    gradeBtns = `<div class="row">${done ? redoBtn : ''}<button class="btn primary" data-act="pass">다음</button></div>`;
+  } else if (at < 0 && c.mode === 'read') {
+    gradeBtns = '<div class="row"><button class="btn primary" data-act="pass">다시 해 볼게요</button></div>';
+  } else {
+    const label = last ? '외웠어요' : c.mode === 'read' ? '읽었어요' : '다음 단계';
+    // 새 말씀은 보기 탭으로 돌아가 볼 수 있고, 복습에서는 '한 번 더 볼게요'로 말씀을 다시 본다.
+    const side = done || (c.mode === 'type' && c.result) ? redoBtn
+      : !s.steps.includes('read') && c.mode !== 'type' ? '<button class="btn" data-act="fail">한 번 더 볼게요</button>' : '';
+    gradeBtns = `<div class="row">${side}<button class="btn primary" id="step-next" data-act="pass" data-gate="1"${done ? '' : ' disabled'}>${label}</button></div>`;
+  }
 
   let body, foot;
   if (c.mode === 'type') {
     if (c.result) {
       const perfect = c.result.score === 1;
       body = `<div class="verse">${c.result.html}</div>
-        <p class="hint">${perfect ? '한 글자도 빠짐없이 새겼어요.' : '밑줄 친 곳만 한 번 더 볼까요?'}</p>`;
-      foot = `<div class="row"><button class="btn ghost" data-act="mode" data-mode="type">다시 적어 보기</button></div>${gradeBtns}`;
+        <p class="hint">${perfect ? '한 글자도 빠짐없이 새겼어요.' : done ? '거의 다 맞았어요. 밑줄 친 곳만 한 번 더 볼까요?' : '밑줄 친 곳을 다시 떠올려 적어 보세요.'}</p>`;
+      foot = gradeBtns;
     } else {
       body = `<textarea id="typed" placeholder="말씀을 기억나는 대로 적어 보세요" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
         <p class="hint">${HINTS.type}</p>`;
@@ -619,14 +654,11 @@ function viewSession() {
       </div>`;
     foot = gradeBtns;
   } else if (c.mode === 'order') {
-    const done = c.order.placed >= c.order.chunks.length;
     body = orderHtml(c.order);
-    foot = done || s.free
-      ? (done ? '' : '<div class="row"><button class="btn ghost" data-act="order-hint">힌트</button></div>') + gradeBtns
-      : '<div class="row"><button class="btn ghost" data-act="order-hint">힌트</button></div>';
+    foot = (done ? '' : '<div class="row"><button class="btn ghost" data-act="order-hint">힌트</button></div>') + gradeBtns;
   } else {
-    body = `<div class="verse">${maskedHtml(v, c)}</div><p class="hint">${HINTS[c.mode]}</p>`;
-    foot = `<div class="row"><button class="btn ghost" data-act="reveal-all">모두 보기</button></div>${gradeBtns}`;
+    body = `<div class="verse">${maskedHtml(v, c)}</div><p class="hint">${done ? '가려진 곳을 모두 확인했어요.' : HINTS[c.mode]}</p>`;
+    foot = (s.free && !done ? '<div class="row"><button class="btn ghost" data-act="reveal-all">모두 보기</button></div>' : '') + gradeBtns;
   }
 
   return `${sessionTop(s, s.done + 1)}
@@ -802,12 +834,16 @@ const ACTIONS = {
   next() { advance(); },
   mode(el) {
     const s = ui.session;
-    if (readGated(s) && el.dataset.mode !== 'read') return toast('먼저 말씀을 끝까지 채워 주세요');
-    const i = s.steps.indexOf(el.dataset.mode);
-    if (i >= 0) s.step = i;
-    setMode(el.dataset.mode);
+    const m = el.dataset.mode;
+    if (!s.free) {
+      const i = s.steps.indexOf(m);
+      if (i > s.reached || (m === 'type' && s.reached < s.steps.length - 1)) return toast('앞 단계를 먼저 마쳐 주세요');
+      if (i >= 0) s.step = i;
+    }
+    setMode(m, s.free);
     render();
   },
+  redo() { setMode(ui.session.cur.mode, true); render(); },
   reveal(el) { ui.session.cur.revealed.add(Number(el.dataset.i)); render(true); },
   'reveal-all'() {
     const s = ui.session;
