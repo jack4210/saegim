@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '17'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '18'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -1157,9 +1157,19 @@ const PHOTO_KEY = 'saegim.photo'; // 내가 고른 카드 사진(이 기기에�
 
 /* 카드 사진: 내가 고른 사진이 있으면 그것, 없으면 기본 사진 */
 let cardImg = null, cardImgSrc = '', cardImgFailed = '', memPhoto = '';
-function photoSrc() {
+// 기본 사진 묶음: 말씀마다 이 가운데 하나가 무작위로 정해진다.
+const PHOTOS = ['bg.webp'].concat(Array.from({ length: 12 }, (_, i) => `photos/p${String(i + 1).padStart(2, '0')}.webp`));
+function customPhoto() {
   if (memPhoto) return memPhoto;
-  try { return localStorage.getItem(PHOTO_KEY) || 'bg.webp'; } catch (e) { return 'bg.webp'; }
+  try { return localStorage.getItem(PHOTO_KEY) || ''; } catch (e) { return ''; }
+}
+function versePhoto(v) {
+  if (!v) return PHOTOS[0];
+  if (!(v.photo >= 0 && v.photo < PHOTOS.length)) { v.photo = Math.floor(Math.random() * PHOTOS.length); save(); }
+  return PHOTOS[v.photo];
+}
+function photoSrc() {
+  return customPhoto() || versePhoto(ui.card && byId(ui.card.id));
 }
 function loadCardPhoto() {
   const src = photoSrc();
@@ -1327,18 +1337,18 @@ function drawCards() {
 
 function viewCard() {
   const v = byId(ui.card.id);
-  const custom = photoSrc() !== 'bg.webp';
+  const custom = !!customPhoto();
   const thumbs = CARD_STYLES.map(([name], i) => `<button class="thumb${ui.card.style === i ? ' on' : ''}" data-act="card-pick" data-i="${i}">
       <canvas width="162" height="288" data-thumb="${i}"></canvas><span>${name}</span></button>`).join('');
   return `<button class="back" data-act="card-close">‹ 돌아가기</button>
-    <h1>말씀 카드</h1><p class="sub">${esc(v.ref)} · 같은 사진, 다섯 가지 느낌</p>
+    <h1>말씀 카드</h1><p class="sub">${esc(v.ref)} · 말씀마다 다른 사진, 다섯 가지 느낌</p>
     <canvas id="card-big" class="cardbig tall" width="${CARD_W}" height="${CARD_H}" aria-label="${esc(v.ref)} 말씀 카드"></canvas>
     <div class="thumbs five">${thumbs}</div>
     <div class="stack">
       <button class="btn primary" data-act="card-save">저장하기</button>
       <div class="row" style="margin-top:0">
-        <button class="btn" data-act="card-photo">내 사진으로 바꾸기</button>
-        ${custom ? '<button class="btn ghost" data-act="card-photo-reset">기본 사진</button>' : ''}
+        ${custom ? '<button class="btn ghost" data-act="card-photo-reset">기본 사진으로</button>' : '<button class="btn" data-act="card-shuffle">다른 사진</button>'}
+        <button class="btn" data-act="card-photo">내 사진 고르기</button>
       </div>
     </div>
     <input type="file" id="card-file" accept="image/*" hidden>
@@ -1395,6 +1405,14 @@ Object.assign(ACTIONS, {
   'card-pick'(el) { ui.card.style = Number(el.dataset.i); render(true); },
   'card-close'() { ui.card = null; render(); },
   'card-save'() { saveCard(); },
+  'card-shuffle'() {
+    const v = byId(ui.card.id);
+    if (!v) return;
+    const cur = v.photo;
+    do { v.photo = Math.floor(Math.random() * PHOTOS.length); } while (v.photo === cur);
+    save();
+    render(true);
+  },
   'card-photo'() { const f = $('#card-file'); if (f) f.click(); },
   'card-photo-reset'() {
     memPhoto = '';
