@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '19'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '20'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -1239,7 +1239,7 @@ const PHOTO_KEY = 'saegim.photo'; // 내가 고른 카드 사진(이 기기에�
 /* 카드 사진: 내가 고른 사진이 있으면 그것, 없으면 기본 사진 */
 let cardImg = null, cardImgSrc = '', cardImgFailed = '', memPhoto = '';
 // 기본 사진 묶음: 말씀마다 이 가운데 하나가 무작위로 정해진다.
-const PHOTOS = ['bg.webp'].concat(Array.from({ length: 12 }, (_, i) => `photos/p${String(i + 1).padStart(2, '0')}.webp`));
+const PHOTOS = Array.from({ length: 12 }, (_, i) => `photos/p${String(i + 1).padStart(2, '0')}.webp`);
 function customPhoto() {
   if (memPhoto) return memPhoto;
   try { return localStorage.getItem(PHOTO_KEY) || ''; } catch (e) { return ''; }
@@ -1518,24 +1518,6 @@ document.addEventListener('input', (e) => {
 });
 
 window.addEventListener('hashchange', checkHash);
-
-// 밤하늘: 반짝이는 별을 흩뿌린다. 몇 개는 네 갈래로 빛나는 큰 별.
-function buildSky() {
-  const box = document.querySelector('#sky .stars');
-  if (!box) return;
-  let html = '';
-  for (let i = 0; i < 80; i++) {
-    const big = i < 7;
-    const size = big ? 3 : 1 + Math.random() * 1.8;
-    const left = (Math.random() * 100).toFixed(2);
-    const top = (Math.random() * (big ? 46 : 66)).toFixed(2);
-    const dur = (2.2 + Math.random() * 3.8).toFixed(2);
-    const delay = (-Math.random() * 6).toFixed(2);
-    html += `<i class="${big ? 'spark' : ''}" style="left:${left}%;top:${top}%;width:${size.toFixed(1)}px;height:${size.toFixed(1)}px;animation-duration:${dur}s;animation-delay:${delay}s"></i>`;
-  }
-  box.innerHTML = html;
-}
-buildSky();
 
 render();
 checkHash();
