@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '18'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '19'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -18,10 +18,10 @@ function stepsFor(v, free) {
 const SESSION_MAX = 10; // 한 번에 다시 보는 말씀 수
 const HINTS = {
   read: '소리 내어 두세 번 읽고 시작해요.',
-  blank: '네모 하나가 한 글자예요. 가려진 말씀을 떠올린 뒤 눌러서 확인하세요.',
-  blank2: '이번에는 아까 보였던 말씀이 가려졌어요. 네모 하나가 한 글자예요.',
+  blank: '반짝이는 빈칸에 들어갈 말을 아래에서 골라 주세요.',
+  blank2: '이번에는 아까 보였던 말이 가려졌어요. 빈칸에 들어갈 말을 골라 주세요.',
   order: '말씀 조각을 순서대로 눌러 이어 붙여 보세요.',
-  initial: '네모 하나가 한 글자예요. 뒷말을 떠올린 뒤 눌러서 확인하세요.',
+  initial: '첫 글자만 보고, 셋 중에서 맞는 말을 골라 주세요.',
   type: '원하면 해 보는 마지막 확인이에요. 보지 않고 끝까지 적어 보세요. 띄어쓰기와 문장부호는 보지 않아요.',
 };
 const SKIP = /[\s\p{P}\p{S}]/u;
@@ -209,9 +209,11 @@ function setMode(mode, fresh) {
     for (let i = 0; i < toks.length; i += size) chunks.push(toks.slice(i, i + size).join(' '));
     const cards = shuffle(chunks.map((_, i) => i));
     if (chunks.length > 1 && cards.every((c, i) => c === i)) cards.reverse();
-    order = { chunks, cards, used: new Set(), placed: 0, wrong: -1, hint: false };
+    order = { chunks, cards, used: new Set(), placed: 0, wrong: -1, hint: false, miss: 0 };
   }
-  s.cur = { mode, hidden, revealed: new Set(), result: null, order, follow: { typed: '', spoken: '', interim: '', done: false } };
+  s.cur = { mode, hidden, revealed: new Set(), result: null, order, follow: { typed: '', spoken: '', interim: '', done: false },
+    // 고르기 놀이(빈칸·첫 글자): 낱말 조각, 쓴 조각, 틀린 횟수, 연속 정답
+    tray: shuffle([...hidden]), used: new Set(), choices: {}, miss: 0, combo: 0, wrong: -1, hint: false, last: -1 };
   s.states[mode] = s.cur;
 }
 
@@ -239,7 +241,12 @@ function nextStep() {
   }
   if (s.cur.mode === 'type' ? !allStepsDone(s, v) : !stepDone(s.cur, v)) return toast('이 단계를 먼저 마쳐 주세요');
   const next = s.cur.mode === 'type' ? s.steps.length : at + 1;
-  if (next >= s.steps.length) return grade(!(s.peek && v.box > 0));
+  if (next >= s.steps.length) {
+    // 복습에서 너무 많이 틀렸으면 이번 세션 끝에 한 번 더 본다.
+    const n = hiddenIdx(s.cur, tokens(v.text)).length;
+    const tooMany = s.cur.mode === 'initial' && s.cur.miss > Math.max(2, n / 3);
+    return grade(!((s.peek || tooMany) && v.box > 0));
+  }
   s.reached = Math.max(s.reached, next);
   s.step = next;
   setMode(s.steps[next]);
@@ -428,24 +435,81 @@ function toggleMic() {
   updateFollow();
 }
 
+// 이 단계에서 가려지는 낱말들(첫 글자: 두 글자 이상인 말 전부)
+function hiddenIdx(c, toks) {
+  return toks.map((_, i) => i).filter((i) => (c.mode === 'initial' ? [...toks[i]].length > 1 : c.hidden.has(i)));
+}
+// 지금 맞힐 차례인 빈칸
+function activeIdx(c, toks) {
+  const left = hiddenIdx(c, toks).filter((i) => !c.revealed.has(i));
+  return left.length ? left[0] : -1;
+}
+
 function maskedHtml(v, c) {
-  return tokens(v.text).map((t, i) => {
+  const toks = tokens(v.text);
+  const now = activeIdx(c, toks);
+  return toks.map((t, i) => {
     const chars = [...t];
     // 첫 글자 연습: 한 글자짜리 말은 가릴 것이 없어 그대로 보여 준다.
     const hide = c.mode === 'initial' ? chars.length > 1 : c.hidden.has(i);
     if (!hide) return `<span class="w">${esc(t)}</span>`;
-    if (c.revealed.has(i)) return `<span class="w shown">${esc(t)}</span>`;
-    if (c.mode === 'initial') {
-      return `<button class="blank ini" data-act="reveal" data-i="${i}" aria-label="${esc(chars[0])}(으)로 시작하는 말"><b>${esc(chars[0])}</b>${'<i></i>'.repeat(chars.length - 1)}</button>`;
-    }
-    return `<button class="blank ini" data-act="reveal" data-i="${i}" aria-label="${chars.length}글자 빈칸">${'<i></i>'.repeat(chars.length)}</button>`;
+    if (c.revealed.has(i)) return `<span class="w shown${c.last === i ? ' pop' : ''}">${esc(t)}</span>`;
+    const cls = `blank ini${now === i ? ' now' : ''}`;
+    if (c.mode === 'initial') return `<span class="${cls}"><b>${esc(chars[0])}</b>${'<i></i>'.repeat(chars.length - 1)}</span>`;
+    return `<span class="${cls}">${'<i></i>'.repeat(chars.length)}</span>`;
   }).join(' ');
+}
+
+// 첫 글자가 같은 낱말 묶음(성경에 자주 나오는 말). 헷갈리는 보기를 만드는 데 쓴다.
+let WORDS = null;
+fetch('words.json').then((r) => (r.ok ? r.json() : null)).then((d) => { WORDS = d; }).catch(() => {});
+
+// 첫 글자 퀴즈의 보기 셋: 정답 하나와, 첫 글자가 같은 다른 말 둘
+function choicesFor(c, toks, i) {
+  if (c.choices[i]) return c.choices[i];
+  const t = toks[i];
+  const m = t.match(/^([\s\p{P}\p{S}]*)(.*?)([\s\p{P}\p{S}]*)$/u);
+  const core = m[2] || t, head = m[2] ? m[1] : '', tail = m[2] ? m[3] : '';
+  const cc = [...core];
+  let pool = ((WORDS && WORDS[cc[0]]) || '').split(' ').filter((w) => w && w !== core);
+  if (pool.length < 2) { // 묶음에 없으면 이 말씀의 다른 말에 첫 글자만 바꿔 만든다
+    toks.forEach((o) => {
+      const oc = [...o.replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, '')];
+      const w = cc[0] + oc.slice(1).join('');
+      if (oc.length > 1 && w !== core && !pool.includes(w)) pool.push(w);
+    });
+  }
+  // 길이가 비슷한 말을 먼저 고른다.
+  pool = shuffle(pool).sort((x, y) => Math.abs([...x].length - cc.length) - Math.abs([...y].length - cc.length));
+  const wrong = shuffle(pool.slice(0, 4)).slice(0, 2).map((w) => head + w + tail);
+  c.choices[i] = shuffle([t, ...wrong]);
+  return c.choices[i];
+}
+
+function starLine(miss) {
+  if (!miss) return '<b class="stars3">★★★</b> 한 번도 틀리지 않았어요!';
+  if (miss <= 2) return '<b class="stars3">★★<s>★</s></b> 잘했어요. 거의 다 맞혔어요.';
+  return '<b class="stars3">★<s>★★</s></b> 끝까지 해냈어요. 다시 하면 별을 더 모을 수 있어요.';
+}
+
+// 빈칸: 가려진 말 조각 가운데 고르기 / 첫 글자: 보기 셋 가운데 고르기
+function gameTray(v, c) {
+  const toks = tokens(v.text);
+  const now = activeIdx(c, toks);
+  if (now < 0) return '';
+  const chip = (k, w) => `<button class="chip${c.wrong === k ? ' wrong' : ''}${c.hint && w === toks[now] ? ' hinted' : ''}" data-act="guess" data-k="${k}">${esc(w)}</button>`;
+  const chips = c.mode === 'initial'
+    ? choicesFor(c, toks, now).map((w, k) => chip(k, w)).join('')
+    : c.tray.filter((i) => !c.used.has(i)).map((i) => chip(i, toks[i])).join('');
+  const left = hiddenIdx(c, toks).filter((i) => !c.revealed.has(i)).length;
+  return `<div class="tray${c.mode === 'initial' ? ' choices' : ''}">${chips}</div>
+    <div class="gamebar"><span>남은 빈칸 ${left}</span>${c.combo >= 3 ? `<span class="combo">${c.combo}연속 정답!</span>` : ''}</div>`;
 }
 
 function orderHtml(o) {
   const done = o.placed >= o.chunks.length;
   const built = o.chunks.slice(0, o.placed).map(esc).join(' ');
-  if (done) return `<div class="verse built">${built}</div><p class="hint">끝까지 이어 붙였어요.</p>`;
+  if (done) return `<div class="verse built">${built}</div><p class="hint">${starLine(o.miss)}</p>`;
   const hintCard = o.hint ? o.cards.find((c) => !o.used.has(c) && o.chunks[c] === o.chunks[o.placed]) : -1;
   const chips = o.cards.filter((c) => !o.used.has(c)).map((c) =>
     `<button class="chip${o.wrong === c ? ' wrong' : ''}${hintCard === c ? ' hinted' : ''}" data-act="pick" data-c="${c}">${esc(o.chunks[c])}</button>`).join('');
@@ -653,8 +717,8 @@ function viewSession() {
     body = orderHtml(c.order);
     foot = (done ? '' : '<div class="row"><button class="btn ghost" data-act="order-hint">힌트</button></div>') + gradeBtns;
   } else {
-    body = `<div class="verse">${maskedHtml(v, c)}</div><p class="hint">${done ? '가려진 곳을 모두 확인했어요.' : HINTS[c.mode]}</p>`;
-    foot = (s.free && !done ? '<div class="row"><button class="btn ghost" data-act="reveal-all">모두 보기</button></div>' : '') + gradeBtns;
+    body = `<div class="verse">${maskedHtml(v, c)}</div>${done ? '' : gameTray(v, c)}<p class="hint">${done ? starLine(c.miss) : HINTS[c.mode]}</p>`;
+    foot = (done ? '' : `<div class="row"><button class="btn ghost" data-act="guess-hint">힌트</button>${s.free ? '<button class="btn ghost" data-act="reveal-all">모두 보기</button>' : ''}</div>`) + gradeBtns;
   }
 
   return `${sessionTop(s, s.done + 1)}
@@ -843,7 +907,24 @@ const ACTIONS = {
     render();
   },
   redo() { setMode(ui.session.cur.mode, true); render(); },
-  reveal(el) { ui.session.cur.revealed.add(Number(el.dataset.i)); render(true); },
+  guess(el) {
+    const s = ui.session, c = s.cur;
+    const toks = tokens(byId(s.queue[0]).text);
+    const now = activeIdx(c, toks);
+    if (now < 0) return;
+    const k = Number(el.dataset.k);
+    const word = c.mode === 'initial' ? choicesFor(c, toks, now)[k] : toks[k];
+    if (word === toks[now]) {
+      c.revealed.add(now);
+      if (c.mode !== 'initial') c.used.add(k);
+      c.wrong = -1; c.hint = false; c.combo++; c.last = now;
+    } else {
+      c.wrong = k; c.miss++; c.combo = 0; c.last = -1;
+      if (navigator.vibrate) navigator.vibrate(40);
+    }
+    render(true);
+  },
+  'guess-hint'() { const c = ui.session.cur; if (!c.hint) c.miss++; c.hint = true; c.wrong = -1; c.combo = 0; render(true); },
   'reveal-all'() {
     const s = ui.session;
     tokens(byId(s.queue[0]).text).forEach((_, i) => s.cur.revealed.add(i));
@@ -853,10 +934,10 @@ const ACTIONS = {
     const o = ui.session.cur.order;
     const c = Number(el.dataset.c);
     if (o.chunks[c] === o.chunks[o.placed]) { o.used.add(c); o.placed++; o.wrong = -1; o.hint = false; }
-    else o.wrong = c;
+    else { o.wrong = c; o.miss++; }
     render(true);
   },
-  'order-hint'() { const o = ui.session.cur.order; o.hint = true; o.wrong = -1; render(true); },
+  'order-hint'() { const o = ui.session.cur.order; if (!o.hint) o.miss++; o.hint = true; o.wrong = -1; render(true); },
   check() {
     const typed = $('#typed').value;
     if (!typed.trim()) return toast('말씀을 적어 주세요');
