@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '20'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '21'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -211,7 +211,7 @@ function setMode(mode, fresh) {
     if (chunks.length > 1 && cards.every((c, i) => c === i)) cards.reverse();
     order = { chunks, cards, used: new Set(), placed: 0, wrong: -1, hint: false, miss: 0 };
   }
-  s.cur = { mode, hidden, revealed: new Set(), result: null, order, follow: { typed: '', spoken: '', interim: '', done: false },
+  s.cur = { mode, hidden, revealed: new Set(), result: null, order, follow: { typed: '', spoken: '', interim: '', done: false, pos: 0, want: false },
     // 고르기 놀이(빈칸·첫 글자): 낱말 조각, 쓴 조각, 틀린 횟수, 연속 정답
     tray: shuffle([...hidden]), used: new Set(), choices: {}, miss: 0, combo: 0, wrong: -1, hint: false, last: -1 };
   s.states[mode] = s.cur;
@@ -333,41 +333,101 @@ function compare(orig, typed) {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
 
-// 말씀 위에 바로 적는다: 적은 글자가 흐린 말씀 자리에 그대로 놓인다(띄어쓰기·문장부호는 알아서 건너뜀).
-// 소리 내어 읽은 부분은 알아들은 글자만 채워진다.
+// 말씀은 언제나 앞에서부터 빈틈없이 채워진다.
+//  f.pos   : 소리 내어 읽어서 채운 글자 수(앞에서부터)
+//  f.typed : 그 뒤에 이어서 적고 있는 글자
 function followState(text, f) {
   const a = [...text.normalize('NFC')];
   const T = [...f.typed.normalize('NFC')].filter((c) => !SKIP.test(c));
-  const heard = `${f.spoken} ${f.interim}`.trim();
-  const spoken = heard ? matchChars(text, heard).ok : new Set();
-  let j = 0, n = 0, filled = 0, caret = false, html = '';
-  a.forEach((c, k) => {
+  const pos = f.pos || 0;
+  let q = 0, filled = 0, caret = false, html = '';
+  a.forEach((c) => {
     if (SKIP.test(c)) { html += esc(c); return; }
-    n++;
+    const j = q - pos; // 적은 글자 가운데 몇 번째 자리인가
     if (j === T.length && !caret) { html += '<i class="fcaret"></i>'; caret = true; }
-    if (j < T.length) {
+    if (j < 0) { html += `<span class="on">${esc(c)}</span>`; filled++; }
+    else if (j < T.length) {
       const t = T[j];
       if (t === c) { html += `<span class="on">${esc(c)}</span>`; filled++; }
       else if (j === T.length - 1) html += `<span class="ing">${esc(t)}</span>`; // 아직 조합 중일 수 있는 마지막 글자
       else html += `<span class="bad">${esc(t)}</span>`;
-      j++;
-    } else if (spoken.has(k)) { html += `<span class="on">${esc(c)}</span>`; filled++; }
-    else html += `<span>${esc(c)}</span>`;
+    } else html += `<span>${esc(c)}</span>`;
+    q++;
   });
   if (!caret) html += '<i class="fcaret"></i>';
-  // 적어서 채울 때는 전부, 소리 내어 읽을 때는 인식 오차를 감안해 90% 이상이면 다 채운 것으로 본다.
-  const done = n > 0 && (filled === n || (heard !== '' && filled >= Math.ceil(n * 0.9)));
-  return { html, done };
+  return { html, done: q > 0 && filled === q, n: q };
+}
+
+/* 소리 내어 읽기: 발음이 조금 달라도 채워지도록, 글자를 자음·모음으로 풀어 비슷한 소리끼리 견준다. */
+const SIM = {
+  i: [[0, 1, 15], [3, 4, 16], [7, 8, 17], [9, 10], [12, 13, 14], [11, 18]],
+  m: [[1, 5, 3, 7], [10, 11, 15], [4, 8], [13, 18], [19, 20, 5], [0, 2], [4, 6], [8, 12], [13, 17], [0, 9], [4, 14], [16, 20], [18, 4]],
+  f: [[1, 2, 3, 9, 24], [7, 19, 20, 22, 23, 25, 27], [17, 18, 26, 14, 11], [4, 5, 6], [8, 12, 13, 15], [16, 10], [4, 21, 16]],
+};
+function soundUnits(chars) { // [{t, v, q}] t: 초성 i / 중성 m / 종성 f / 그 밖의 글자 x, q: 몇 번째 글자인가
+  const out = [];
+  chars.forEach((ch, q) => {
+    const code = ch.codePointAt(0) - 0xac00;
+    if (code < 0 || code > 11171) { out.push({ t: 'x', v: ch.toLowerCase(), q }); return; }
+    out.push({ t: 'i', v: Math.floor(code / 588), q }, { t: 'm', v: Math.floor((code % 588) / 28), q });
+    if (code % 28) out.push({ t: 'f', v: code % 28, q });
+  });
+  return out;
+}
+// 받침과 'ㅇ·ㅎ' 첫소리는 이어 읽으면 사라지거나 옮겨 가므로 빠져도 가볍게 본다.
+const weakUnit = (u) => u.t === 'f' || (u.t === 'i' && (u.v === 11 || u.v === 18));
+const dropCost = (u) => (weakUnit(u) ? 0.4 : 1);
+function swapCost(x, y) {
+  if (x.t === y.t) {
+    if (x.v === y.v) return 0;
+    if (x.t !== 'x' && SIM[x.t].some((g) => g.includes(x.v) && g.includes(y.v))) return 0.3;
+    return 1;
+  }
+  // 받침이 다음 글자 첫소리로 넘어가 들리는 경우(믿는→미는, 얻게→어께)
+  if ((x.t === 'f' && y.t === 'i') || (x.t === 'i' && y.t === 'f')) return 0.6;
+  return 1.2;
+}
+
+// from번째 글자부터 읽었다고 보고, 들은 말이 말씀의 어디까지 왔는지 돌려준다(낱말 끝까지 채운다).
+function voiceReach(text, from, heard) {
+  const chars = [...text.normalize('NFC')];
+  const V = [], wordEnd = []; // 공백·문장부호를 뺀 글자들, 각 글자가 속한 낱말의 끝(다음 글자 번호)
+  let start = 0;
+  chars.forEach((c, k) => {
+    if (!SKIP.test(c)) V.push(c);
+    if (/\s/.test(c) || k === chars.length - 1) { for (let q = start; q < V.length; q++) wordEnd[q] = V.length; start = V.length; }
+  });
+  const n = V.length;
+  const H = soundUnits([...heard.normalize('NFC')].filter((c) => !SKIP.test(c)));
+  if (from >= n || H.length < 2) return Math.min(from, n);
+  // 너무 멀리까지 견줄 필요는 없다: 들은 길이의 두 배쯤까지만 본다.
+  const U = soundUnits(V.slice(from, from + Math.ceil(H.length / 2) * 2 + 12));
+  let prev = new Float32Array(U.length + 1), cur = new Float32Array(U.length + 1);
+  for (let j = 1; j <= U.length; j++) prev[j] = prev[j - 1] + dropCost(U[j - 1]);
+  for (let i = 1; i <= H.length; i++) {
+    cur[0] = prev[0] + dropCost(H[i - 1]);
+    for (let j = 1; j <= U.length; j++) {
+      cur[j] = Math.min(prev[j - 1] + swapCost(H[i - 1], U[j - 1]), prev[j] + dropCost(H[i - 1]), cur[j - 1] + dropCost(U[j - 1]));
+    }
+    [prev, cur] = [cur, prev];
+  }
+  let best = 0;
+  for (let j = 1; j <= U.length; j++) if (prev[j] - 0.02 * j <= prev[best] - 0.02 * best) best = j;
+  // 들은 소리의 절반 넘게 어긋나면 말씀을 읽은 것이 아니라고 본다.
+  if (!best || prev[best] > H.length * 0.55) return from;
+  let reach = wordEnd[from + U[best - 1].q] || from;
+  if (n - reach <= Math.max(1, Math.floor(n * 0.08))) reach = n; // 거의 끝까지 왔으면 다 읽은 것으로
+  return Math.max(from, reach);
 }
 
 function followHint(f) {
   if (f.done) return '끝까지 따라 했어요. 잘했어요!';
   if (rec) {
     const heard = `${f.spoken} ${f.interim}`.trim();
-    return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요.';
+    return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요. 막히면 이어서 적어도 돼요.';
   }
   const gate = ui.session && !ui.session.free && ui.session.steps.includes('read') ? ' 끝까지 채우면 다음으로 넘어가요.' : '';
-  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요.' : '말씀을 눌러 그 위에 따라 적어 보세요.') + gate;
+  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요. 섞어서 해도 돼요.' : '말씀을 눌러 그 위에 따라 적어 보세요.') + gate;
 }
 
 // 입력할 때마다 화면 전체를 다시 그리지 않고(한글 조합이 끊기지 않도록) 글자 색만 바꾼다.
@@ -381,7 +441,7 @@ function updateFollow() {
   const r = followState(byId(s.queue[0]).text, f);
   const was = f.done;
   f.done = r.done;
-  if (f.done && !was) return render(true); // 다 채웠으면 화면을 다시 그려 버튼을 연다(키보드도 내려간다)
+  if (f.done && !was) { f.want = false; stopMic(); return render(true); } // 다 채웠으면 화면을 다시 그려 버튼을 연다(키보드도 내려간다)
   box.innerHTML = r.html;
   const nextBtn = $('#step-next');
   if (nextBtn && nextBtn.dataset.gate) nextBtn.disabled = !f.done;
@@ -392,44 +452,76 @@ function updateFollow() {
   if (mic) mic.classList.toggle('on', !!rec);
 }
 
+// 지금까지 맞게 적은 글자를 '채운 글자'로 굳히고 입력칸을 비운다. 그 뒤부터 소리로 이어 간다.
+function settleTyped(text, f) {
+  const V = [...text.normalize('NFC')].filter((c) => !SKIP.test(c));
+  const T = [...f.typed.normalize('NFC')].filter((c) => !SKIP.test(c));
+  let k = 0;
+  while (k < T.length && f.pos + k < V.length && T[k] === V[f.pos + k]) k++;
+  f.pos += k;
+  f.typed = '';
+  const input = $('#follow-in');
+  if (input) input.value = '';
+}
+
 function stopMic() {
   if (rec) { try { rec.stop(); } catch (e) { /* 이미 멈춤 */ } }
 }
 
 function toggleMic() {
-  if (rec) return stopMic();
-  if (!SR) return toast('이 브라우저에서는 음성 입력을 쓸 수 없어요');
   const s = ui.session;
   const f = s.cur.follow;
-  const base = f.spoken;
+  if (rec) { f.want = false; return stopMic(); }
+  if (!SR) return toast('이 브라우저에서는 음성 입력을 쓸 수 없어요');
+  f.want = true; // 말이 잠깐 끊겨 인식이 멈춰도, 끌 때까지 알아서 다시 듣는다
+  f.quick = 0;
+  startRec(f, byId(s.queue[0]).text);
+}
+
+function startRec(f, text) {
+  settleTyped(text, f);
+  const from = f.pos;
+  const began = Date.now();
   const r = new SR();
   r.lang = 'ko-KR';
   r.interimResults = true;
   r.continuous = true;
+  r.maxAlternatives = 3;
   r.onresult = (e) => {
-    let fin = '', inter = '';
+    let fin = '', inter = '', reach = f.pos;
+    const alts = ['', '', '']; // 인식 후보를 여럿 받아, 말씀에 가장 가깝게 들린 것을 쓴다
     for (let i = 0; i < e.results.length; i++) {
-      if (e.results[i].isFinal) fin += e.results[i][0].transcript + ' ';
-      else inter += e.results[i][0].transcript;
+      const res = e.results[i];
+      if (res.isFinal) fin += res[0].transcript + ' ';
+      else inter += res[0].transcript;
+      alts.forEach((_, k) => { alts[k] += (res[k] || res[0]).transcript + ' '; });
     }
-    f.spoken = `${base} ${fin}`.trim();
+    alts.forEach((h) => { reach = Math.max(reach, voiceReach(text, from, h)); });
+    if (reach > f.pos) { settleTyped(text, f); f.pos = Math.max(f.pos, reach); }
+    f.spoken = fin.trim();
     f.interim = inter;
     updateFollow();
   };
   r.onerror = (e) => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('마이크 사용을 허용해 주세요');
-    else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('음성 입력을 쓸 수 없어요. 따라 적어 주세요');
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { f.want = false; toast('마이크 사용을 허용해 주세요'); }
+    else if (e.error !== 'no-speech' && e.error !== 'aborted') { f.want = false; toast('음성 입력을 쓸 수 없어요. 따라 적어 주세요'); }
   };
   r.onend = () => {
     if (rec === r) rec = null;
-    f.spoken = `${f.spoken} ${f.interim}`.trim();
+    f.spoken = '';
     f.interim = '';
+    // 시작하자마자 꺼지는 일이 되풀이되면 그만둔다.
+    f.quick = Date.now() - began < 1200 ? (f.quick || 0) + 1 : 0;
+    const here = ui.session && ui.session.cur && ui.session.cur.follow === f && $('#follow');
+    if (f.want && !f.done && here && f.quick < 3) return startRec(f, text);
+    f.want = false;
     updateFollow();
   };
   try {
     r.start();
     rec = r;
   } catch (e) {
+    f.want = false;
     toast('음성 입력을 시작하지 못했어요');
   }
   updateFollow();
@@ -784,7 +876,7 @@ function render(keepScroll) {
   $('#view').innerHTML = html;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
   if (ui.card) drawCards();
-  if (rec && !$('#follow')) stopMic(); // 보기 화면을 벗어나면 마이크를 끈다
+  if (rec && !$('#follow')) { const cf = ui.session && ui.session.states && ui.session.states.read; if (cf) cf.follow.want = false; stopMic(); } // 보기 화면을 벗어나면 마이크를 끈다
   if (!keepScroll) window.scrollTo(0, 0);
 }
 
