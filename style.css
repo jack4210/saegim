@@ -433,3 +433,7 @@ h1 { font-family: "AppleMyungjo", "Nanum Myeongjo", "Noto Serif KR", "Batang", s
 .cardbig { box-shadow: 0 4px 18px rgba(0, 0, 0, .1); }
 .followfoot .mic.on { background: var(--btn); color: var(--btn-ink); }
 .pickbar { box-shadow: 0 4px 14px rgba(0, 0, 0, .08); }
+
+/* 보기: 틀린 글자는 그 자리에서 흔들리고 넘어가지 않는다 */
+.verse.follow span.bad { display: inline-block; animation: shake .3s; }
+@media (prefers-reduced-motion: reduce) { .verse.follow span.bad { animation: none; } }

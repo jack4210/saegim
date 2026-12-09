@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '23'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '24'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -406,27 +406,90 @@ let rec = null;
 
 // 말씀은 언제나 앞에서부터 빈틈없이 채워진다.
 //  f.pos   : 소리 내어 읽어서 채운 글자 수(앞에서부터)
-//  f.typed : 그 뒤에 이어서 적고 있는 글자
+//  f.typed : 그 뒤에 이어서 적고 있는 글자. 틀린 글자는 받아들이지 않아 다음 글자로 넘어가지 못한다.
+const versChars = (text) => [...text.normalize('NFC')].filter((c) => !SKIP.test(c));
+
+/* 한글은 자음·모음을 하나씩 눌러 한 글자를 만든다. 만들고 있는 글자가 '맞게 가는 중'인지 자음·모음 단위로 본다. */
+const INI = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const FIN = ['', 'ㄱ', 'ㄲ', 'ㄱㅅ', 'ㄴ', 'ㄴㅈ', 'ㄴㅎ', 'ㄷ', 'ㄹ', 'ㄹㄱ', 'ㄹㅁ', 'ㄹㅂ', 'ㄹㅅ', 'ㄹㅌ', 'ㄹㅍ', 'ㄹㅎ', 'ㅁ', 'ㅂ', 'ㅂㅅ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+// 모음을 긋는 차례(ㅣ·ㆍ·ㅡ). 앞부분이 같으면 아직 만드는 중으로 본다(ㅗ→ㅘ, 천지인 자판의 ㅣ→ㅏ 등).
+const STROKES = ['ㅣㆍ', 'ㅣㆍㅣ', 'ㅣㆍㆍ', 'ㅣㆍㆍㅣ', 'ㆍㅣ', 'ㆍㅣㅣ', 'ㆍㆍㅣ', 'ㆍㆍㅣㅣ', 'ㆍㅡ', 'ㆍㅡㅣㆍ', 'ㆍㅡㅣㆍㅣ', 'ㆍㅡㅣ', 'ㆍㆍㅡ', 'ㅡㆍ', 'ㅡㆍㆍㅣ', 'ㅡㆍㆍㅣㅣ', 'ㅡㆍㅣ', 'ㅡㆍㆍ', 'ㅡ', 'ㅡㅣ', 'ㅣ'];
+// 한 자리를 여러 번 눌러 바꾸는 자음 묶음(천지인 자판)
+const TAPS = ['ㄱㅋㄲ', 'ㄴㄹ', 'ㄷㅌㄸ', 'ㅂㅍㅃ', 'ㅅㅎㅆ', 'ㅈㅊㅉ', 'ㅇㅁ'];
+const sameKey = (x, y) => !!x && !!y && (x === y || TAPS.some((g) => g.includes(x) && g.includes(y)));
+const DOTS = /[ㆍᆞ·‥：:]/; // 모음을 만드는 중에 잠깐 보이는 점
+function syl(ch) {
+  const code = ch ? ch.codePointAt(0) - 0xac00 : -1;
+  if (code < 0 || code > 11171) return null;
+  return { i: Math.floor(code / 588), m: Math.floor((code % 588) / 28), f: code % 28 };
+}
+// c: 지금 만들고 있는 글자, target: 그 자리에 와야 할 글자, next: 그다음 글자
+function composingOK(c, target, next) {
+  const t = syl(target);
+  if (!t) return false;
+  if (INI.includes(c) || 'ㄳㄵㄶㄺㄻㄼㄽㄾㄿㅀㅄ'.includes(c)) return sameKey(c, INI[t.i]); // 첫소리만 누른 상태
+  const s = syl(c);
+  if (!s || s.i !== t.i) return false;
+  if (!s.f) return STROKES[t.m].startsWith(STROKES[s.m]);
+  if (s.m !== t.m) return false;
+  // 받침: 이 글자의 받침이거나, 다음 글자의 첫소리로 넘어갈 자음이어야 한다(하나 → '한'을 거쳐 '하나').
+  const n = syl(next);
+  const want = t.f ? FIN[t.f][0] : (n ? INI[n.i] : '');
+  return sameKey(FIN[s.f][0], want);
+}
+
+// 적은 글자를 차례로 살펴, 맞은 글자만 받아들인다. k: 받아들인 글자 수, wrong: 틀린 글자 수, tail: 맨 끝에서 만들고 있는(또는 틀린) 글자
+function typedWalk(V, pos, typed) {
+  const T = [...typed.normalize('NFC')].filter((c) => !SKIP.test(c) && !DOTS.test(c));
+  let k = 0, wrong = 0, tail = null;
+  T.forEach((c, idx) => {
+    const target = V[pos + k];
+    if (target === undefined) return;
+    if (c === target) { k++; return; }
+    if (idx === T.length - 1) {
+      if (composingOK(c, target, V[pos + k + 1])) tail = { c, cls: 'ing' };
+      else { tail = { c, cls: 'bad' }; wrong++; }
+    } else wrong++;
+  });
+  return { k, wrong, tail };
+}
+
 function followState(text, f) {
   const a = [...text.normalize('NFC')];
-  const T = [...f.typed.normalize('NFC')].filter((c) => !SKIP.test(c));
   const pos = f.pos || 0;
-  let q = 0, filled = 0, caret = false, html = '';
+  const w = typedWalk(versChars(text), pos, f.typed);
+  const at = pos + w.k; // 지금 채울 자리
+  let q = 0, html = '';
   a.forEach((c) => {
     if (SKIP.test(c)) { html += esc(c); return; }
-    const j = q - pos; // 적은 글자 가운데 몇 번째 자리인가
-    if (j === T.length && !caret) { html += '<i class="fcaret"></i>'; caret = true; }
-    if (j < 0) { html += `<span class="on">${esc(c)}</span>`; filled++; }
-    else if (j < T.length) {
-      const t = T[j];
-      if (t === c) { html += `<span class="on">${esc(c)}</span>`; filled++; }
-      else if (j === T.length - 1) html += `<span class="ing">${esc(t)}</span>`; // 아직 조합 중일 수 있는 마지막 글자
-      else html += `<span class="bad">${esc(t)}</span>`;
+    if (q < at) html += `<span class="on">${esc(c)}</span>`;
+    else if (q === at) {
+      html += w.tail ? `<span class="${w.tail.cls}">${esc(w.tail.c)}</span><i class="fcaret"></i>` : `<i class="fcaret"></i><span>${esc(c)}</span>`;
     } else html += `<span>${esc(c)}</span>`;
     q++;
   });
-  if (!caret) html += '<i class="fcaret"></i>';
-  return { html, done: q > 0 && filled === q, n: q };
+  if (at >= q) html += '<i class="fcaret"></i>';
+  return { html, done: q > 0 && at >= q, n: q, wrong: w.wrong };
+}
+
+// 짧은 진동. 안드로이드는 진동, 아이폰은 되는 기기에서만 가벼운 떨림(스위치 햅틱).
+let hapticLabel = null;
+function buzz() {
+  if (navigator.vibrate) { navigator.vibrate(35); return; }
+  try {
+    if (!hapticLabel) {
+      hapticLabel = document.createElement('label');
+      hapticLabel.setAttribute('aria-hidden', 'true');
+      hapticLabel.style.cssText = 'position:fixed;left:-99px;top:0;opacity:0;pointer-events:none';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.setAttribute('switch', '');
+      box.tabIndex = -1;
+      hapticLabel.appendChild(box);
+      document.body.appendChild(hapticLabel);
+    }
+    hapticLabel.click();
+  } catch (e) { /* 진동을 못 쓰는 기기 */ }
 }
 
 /* 소리 내어 읽기: 발음이 조금 달라도 채워지도록, 글자를 자음·모음으로 풀어 비슷한 소리끼리 견준다. */
@@ -498,7 +561,7 @@ function followHint(f) {
     return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요. 막히면 이어서 적어도 돼요.';
   }
   const gate = ui.session && !ui.session.free && ui.session.steps.includes('read') ? ' 끝까지 채우면 다음으로 넘어가요.' : '';
-  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요. 섞어서 해도 돼요.' : '말씀을 눌러 그 위에 따라 적어 보세요.') + gate;
+  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요. 틀린 글자는 넘어가지 않아요.' : '말씀을 눌러 그 위에 따라 적어 보세요. 틀린 글자는 넘어가지 않아요.') + gate;
 }
 
 // 입력할 때마다 화면 전체를 다시 그리지 않고(한글 조합이 끊기지 않도록) 글자 색만 바꾼다.
@@ -510,6 +573,8 @@ function updateFollow() {
   const input = $('#follow-in');
   if (input) f.typed = input.value;
   const r = followState(byId(s.queue[0]).text, f);
+  if (r.wrong > (f.wrongN || 0)) buzz(); // 틀린 자음·모음을 누른 순간
+  f.wrongN = r.wrong;
   const was = f.done;
   f.done = r.done;
   if (f.done && !was) { f.want = false; stopMic(); return render(true); } // 다 채웠으면 화면을 다시 그려 버튼을 연다(키보드도 내려간다)
@@ -525,12 +590,9 @@ function updateFollow() {
 
 // 지금까지 맞게 적은 글자를 '채운 글자'로 굳히고 입력칸을 비운다. 그 뒤부터 소리로 이어 간다.
 function settleTyped(text, f) {
-  const V = [...text.normalize('NFC')].filter((c) => !SKIP.test(c));
-  const T = [...f.typed.normalize('NFC')].filter((c) => !SKIP.test(c));
-  let k = 0;
-  while (k < T.length && f.pos + k < V.length && T[k] === V[f.pos + k]) k++;
-  f.pos += k;
+  f.pos += typedWalk(versChars(text), f.pos, f.typed).k;
   f.typed = '';
+  f.wrongN = 0;
   const input = $('#follow-in');
   if (input) input.value = '';
 }
@@ -1083,7 +1145,7 @@ const ACTIONS = {
       c.wrong = -1; c.hint = false; c.combo++; c.last = now;
     } else {
       c.wrong = k; c.miss++; c.combo = 0; c.last = -1;
-      if (navigator.vibrate) navigator.vibrate(40);
+      buzz();
     }
     render(true);
   },
