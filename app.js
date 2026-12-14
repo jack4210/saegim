@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '25'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '26'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -452,6 +452,25 @@ function typedWalk(V, pos, typed) {
     } else wrong++;
   });
   return { k, wrong, tail };
+}
+
+// 지우기를 누르면, 그동안 눌렀던 틀린 글자를 한꺼번에 비운다(하나씩 다시 나오지 않게).
+// 글자를 만드는 도중에는 입력칸을 건드리지 않는다(자판이 꼬이지 않도록).
+let composingNow = false;
+document.addEventListener('compositionstart', () => { composingNow = true; });
+document.addEventListener('compositionend', () => { composingNow = false; });
+function tidyFollow(e) {
+  const s = ui.session;
+  if (!s || !s.cur || s.cur.mode !== 'read') return;
+  const f = s.cur.follow, input = e.target;
+  const len = [...input.value].length;
+  const deleting = len < (f.rawLen || 0) || String(e.inputType || '').startsWith('delete');
+  if (deleting && !e.isComposing && !composingNow) {
+    const V = versChars(byId(s.queue[0]).text);
+    const w = typedWalk(V, f.pos, input.value);
+    if (w.wrong) input.value = V.slice(f.pos, f.pos + w.k).join('');
+  }
+  f.rawLen = [...input.value].length;
 }
 
 function followState(text, f) {
@@ -1741,7 +1760,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  if (e.target && e.target.id === 'follow-in') updateFollow();
+  if (e.target && e.target.id === 'follow-in') { tidyFollow(e); updateFollow(); }
 });
 
 window.addEventListener('hashchange', checkHash);
