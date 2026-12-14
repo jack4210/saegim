@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '28'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '29'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -445,40 +445,37 @@ function typedWalk(V, pos, typed) {
   let lead = 0, wrong = 0, clean = true;
   const marks = T.map((c, j) => {
     const target = V[pos + j];
-    if (c === target) { if (clean) lead++; return { c, cls: 'on' }; }
+    if (clean && c === target) { lead++; return { c, cls: 'on' }; }
+    // 처음 틀린 글자부터는 넘어가지 못한다: 그 뒤에 친 글자는 맞더라도 받아들이지 않는다.
+    if (clean && j === T.length - 1 && composingOK(c, target, V[pos + j + 1])) return { c, cls: 'ing' };
     clean = false;
-    if (j === T.length - 1 && composingOK(c, target, V[pos + j + 1])) return { c, cls: 'ing' };
     wrong++;
     return { c, cls: 'bad' };
   });
-  return { marks, lead, wrong, right: marks.filter((m) => m.cls === 'on').length };
+  return { marks, lead, wrong, right: lead };
 }
 
-// 틀린 글자 뒤로는 더 적히지 않게 한다: 틀린 글자(붉게 보임)까지만 남기고 그 뒤에 친 것은 버린다.
-// 입력칸에는 언제나 화면에 보이는 글자만 들어 있으므로, 지우기를 누르면 보이는 글자가 지워진다.
-function blockFollow(input) {
-  const s = ui.session;
-  if (!s || !s.cur || s.cur.mode !== 'read') return;
-  const f = s.cur.follow;
-  const V = versChars(byId(s.queue[0]).text);
-  const raw = [...input.value.normalize('NFC')];
-  const kept = raw.map((c, i) => i).filter((i) => !SKIP.test(raw[i]) && !DOTS.test(raw[i]));
-  for (let j = 0; j < kept.length - 1; j++) {
-    if (raw[kept[j]] !== V[f.pos + j]) { // 틀린 글자 뒤에 무언가를 더 쳤다
-      input.value = raw.slice(0, kept[j] + 1).join('');
-      f.stuckVal = input.value; // 이 글자는 만드는 중이 아니라 틀린 것으로 굳었다
-      buzz(true);
-      return;
-    }
+// 틀린 글자가 있으면 입력칸의 글자 수를 거기까지로 묶어, 그 뒤로는 자판을 눌러도 적히지 않게 한다.
+// 입력칸의 글자를 앱이 고치거나 지우지 않는다(자판이 꼬이지 않도록). 지우기는 자판이 하던 대로 한 글자씩 지운다.
+function limitFollow(input, V, pos) {
+  if (!input) return;
+  const raw = input.value;
+  let j = 0, limit = -1;
+  for (let i = 0; i < raw.length && limit < 0; i++) {
+    const c = raw[i];
+    if (SKIP.test(c) || DOTS.test(c)) continue;
+    const last = !/[^\s]/.test(raw.slice(i + 1));
+    if (c !== V[pos + j] && !(last && composingOK(c, V[pos + j], V[pos + j + 1]))) limit = i + 1;
+    j++;
   }
+  if (limit >= 0) input.maxLength = Math.max(limit, 1);
+  else input.removeAttribute('maxlength');
 }
 
 function followState(text, f) {
   const a = [...text.normalize('NFC')];
   const pos = f.pos || 0;
   const w = typedWalk(versChars(text), pos, f.typed);
-  const lastMark = w.marks[w.marks.length - 1];
-  if (lastMark && lastMark.cls === 'ing' && f.stuckVal && f.stuckVal === f.typed) { lastMark.cls = 'bad'; w.wrong++; }
   const at = pos + w.marks.length; // 다음에 적을 자리
   let q = 0, html = '';
   a.forEach((c) => {
@@ -596,6 +593,7 @@ function updateFollow() {
   const input = $('#follow-in');
   if (input) f.typed = input.value;
   const r = followState(byId(s.queue[0]).text, f);
+  limitFollow(input, versChars(byId(s.queue[0]).text), f.pos || 0);
   if (r.wrong > (f.wrongN || 0)) buzz(true); // 틀린 자음·모음을 누른 순간
   f.wrongN = r.wrong;
   const was = f.done;
@@ -1762,7 +1760,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  if (e.target && e.target.id === 'follow-in') { blockFollow(e.target); updateFollow(); }
+  if (e.target && e.target.id === 'follow-in') updateFollow();
 });
 
 window.addEventListener('hashchange', checkHash);
