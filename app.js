@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '29'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '30'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -441,7 +441,8 @@ function composingOK(c, target, next) {
 // 보통 입력칸처럼: 적은 글자가 그 자리에 그대로 보이고(틀리면 붉게), 지우기는 보이는 마지막 글자를 지운다.
 // 돌려주는 값 — marks: 자리마다 on(맞음)/ing(만드는 중)/bad(틀림), lead: 앞에서부터 이어서 맞은 글자 수, wrong: 틀린 글자 수
 function typedWalk(V, pos, typed) {
-  const T = [...typed.normalize('NFC')].filter((c) => !SKIP.test(c) && !DOTS.test(c)).slice(0, Math.max(0, V.length - pos));
+  // 입력칸에 있는 글자는 하나도 숨기지 않는다. 보이는 것과 입력칸이 같아야 지우기가 자연스럽다.
+  const T = [...typed.normalize('NFC')].filter((c) => !SKIP.test(c) && !DOTS.test(c));
   let lead = 0, wrong = 0, clean = true;
   const marks = T.map((c, j) => {
     const target = V[pos + j];
@@ -453,23 +454,6 @@ function typedWalk(V, pos, typed) {
     return { c, cls: 'bad' };
   });
   return { marks, lead, wrong, right: lead };
-}
-
-// 틀린 글자가 있으면 입력칸의 글자 수를 거기까지로 묶어, 그 뒤로는 자판을 눌러도 적히지 않게 한다.
-// 입력칸의 글자를 앱이 고치거나 지우지 않는다(자판이 꼬이지 않도록). 지우기는 자판이 하던 대로 한 글자씩 지운다.
-function limitFollow(input, V, pos) {
-  if (!input) return;
-  const raw = input.value;
-  let j = 0, limit = -1;
-  for (let i = 0; i < raw.length && limit < 0; i++) {
-    const c = raw[i];
-    if (SKIP.test(c) || DOTS.test(c)) continue;
-    const last = !/[^\s]/.test(raw.slice(i + 1));
-    if (c !== V[pos + j] && !(last && composingOK(c, V[pos + j], V[pos + j + 1]))) limit = i + 1;
-    j++;
-  }
-  if (limit >= 0) input.maxLength = Math.max(limit, 1);
-  else input.removeAttribute('maxlength');
 }
 
 function followState(text, f) {
@@ -486,8 +470,10 @@ function followState(text, f) {
     else html += `<span>${esc(c)}</span>`;
     q++;
   });
+  // 말씀 끝을 넘겨 친 글자도 붉게 보여 준다.
+  if (at > q) html += w.marks.slice(q - pos).map((m) => `<span class="bad">${esc(m.c)}</span>`).join('');
   if (at >= q) html += '<i class="fcaret"></i>';
-  return { html, done: q > 0 && pos + w.right >= q, n: q, wrong: w.wrong };
+  return { html, done: q > 0 && pos + w.right >= q && at === q, n: q, wrong: w.wrong };
 }
 
 // 짧은 진동. 안드로이드는 진동, 아이폰은 되는 기기에서만 가벼운 떨림(스위치 햅틱).
@@ -581,7 +567,7 @@ function followHint(f) {
     return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요. 막히면 이어서 적어도 돼요.';
   }
   const gate = ui.session && !ui.session.free && ui.session.steps.includes('read') ? ' 끝까지 채우면 다음으로 넘어가요.' : '';
-  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요. 틀린 글자는 지워야 다음으로 넘어가요.' : '말씀을 눌러 그 위에 따라 적어 보세요. 틀린 글자는 지워야 다음으로 넘어가요.') + gate;
+  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요. 틀린 곳부터는 붉게 보여요. 지우고 다시 적어 주세요.' : '말씀을 눌러 그 위에 따라 적어 보세요. 틀린 곳부터는 붉게 보여요. 지우고 다시 적어 주세요.') + gate;
 }
 
 // 입력할 때마다 화면 전체를 다시 그리지 않고(한글 조합이 끊기지 않도록) 글자 색만 바꾼다.
@@ -593,7 +579,6 @@ function updateFollow() {
   const input = $('#follow-in');
   if (input) f.typed = input.value;
   const r = followState(byId(s.queue[0]).text, f);
-  limitFollow(input, versChars(byId(s.queue[0]).text), f.pos || 0);
   if (r.wrong > (f.wrongN || 0)) buzz(true); // 틀린 자음·모음을 누른 순간
   f.wrongN = r.wrong;
   const was = f.done;
