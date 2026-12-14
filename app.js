@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '27'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '28'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -406,7 +406,7 @@ let rec = null;
 
 // 말씀은 언제나 앞에서부터 빈틈없이 채워진다.
 //  f.pos   : 소리 내어 읽어서 채운 글자 수(앞에서부터)
-//  f.typed : 그 뒤에 이어서 적고 있는 글자. 틀린 글자는 붉게 보이고, 고쳐야 끝까지 채워진다.
+//  f.typed : 그 뒤에 이어서 적고 있는 글자. 틀린 글자는 붉게 보이고, 지우기 전에는 그 뒤로 더 적히지 않는다.
 const versChars = (text) => [...text.normalize('NFC')].filter((c) => !SKIP.test(c));
 
 /* 한글은 자음·모음을 하나씩 눌러 한 글자를 만든다. 만들고 있는 글자가 '맞게 가는 중'인지 자음·모음 단위로 본다. */
@@ -454,10 +454,31 @@ function typedWalk(V, pos, typed) {
   return { marks, lead, wrong, right: marks.filter((m) => m.cls === 'on').length };
 }
 
+// 틀린 글자 뒤로는 더 적히지 않게 한다: 틀린 글자(붉게 보임)까지만 남기고 그 뒤에 친 것은 버린다.
+// 입력칸에는 언제나 화면에 보이는 글자만 들어 있으므로, 지우기를 누르면 보이는 글자가 지워진다.
+function blockFollow(input) {
+  const s = ui.session;
+  if (!s || !s.cur || s.cur.mode !== 'read') return;
+  const f = s.cur.follow;
+  const V = versChars(byId(s.queue[0]).text);
+  const raw = [...input.value.normalize('NFC')];
+  const kept = raw.map((c, i) => i).filter((i) => !SKIP.test(raw[i]) && !DOTS.test(raw[i]));
+  for (let j = 0; j < kept.length - 1; j++) {
+    if (raw[kept[j]] !== V[f.pos + j]) { // 틀린 글자 뒤에 무언가를 더 쳤다
+      input.value = raw.slice(0, kept[j] + 1).join('');
+      f.stuckVal = input.value; // 이 글자는 만드는 중이 아니라 틀린 것으로 굳었다
+      buzz(true);
+      return;
+    }
+  }
+}
+
 function followState(text, f) {
   const a = [...text.normalize('NFC')];
   const pos = f.pos || 0;
   const w = typedWalk(versChars(text), pos, f.typed);
+  const lastMark = w.marks[w.marks.length - 1];
+  if (lastMark && lastMark.cls === 'ing' && f.stuckVal && f.stuckVal === f.typed) { lastMark.cls = 'bad'; w.wrong++; }
   const at = pos + w.marks.length; // 다음에 적을 자리
   let q = 0, html = '';
   a.forEach((c) => {
@@ -563,7 +584,7 @@ function followHint(f) {
     return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요. 막히면 이어서 적어도 돼요.';
   }
   const gate = ui.session && !ui.session.free && ui.session.steps.includes('read') ? ' 끝까지 채우면 다음으로 넘어가요.' : '';
-  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요. 틀린 글자는 붉게 보여요. 지우고 다시 적어 주세요.' : '말씀을 눌러 그 위에 따라 적어 보세요. 틀린 글자는 붉게 보여요. 지우고 다시 적어 주세요.') + gate;
+  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요. 틀린 글자는 지워야 다음으로 넘어가요.' : '말씀을 눌러 그 위에 따라 적어 보세요. 틀린 글자는 지워야 다음으로 넘어가요.') + gate;
 }
 
 // 입력할 때마다 화면 전체를 다시 그리지 않고(한글 조합이 끊기지 않도록) 글자 색만 바꾼다.
@@ -1741,7 +1762,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  if (e.target && e.target.id === 'follow-in') updateFollow();
+  if (e.target && e.target.id === 'follow-in') { blockFollow(e.target); updateFollow(); }
 });
 
 window.addEventListener('hashchange', checkHash);
