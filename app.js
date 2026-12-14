@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '24'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '25'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -474,8 +474,10 @@ function followState(text, f) {
 
 // 짧은 진동. 안드로이드는 진동, 아이폰은 되는 기기에서만 가벼운 떨림(스위치 햅틱).
 let hapticLabel = null;
-function buzz() {
+// typing: 글자를 적는 중에는 아이폰용 떨림을 쓰지 않는다(숨은 스위치를 누르면 자판이 내려가 버린다).
+function buzz(typing) {
   if (navigator.vibrate) { navigator.vibrate(35); return; }
+  if (typing) return;
   try {
     if (!hapticLabel) {
       hapticLabel = document.createElement('label');
@@ -573,7 +575,7 @@ function updateFollow() {
   const input = $('#follow-in');
   if (input) f.typed = input.value;
   const r = followState(byId(s.queue[0]).text, f);
-  if (r.wrong > (f.wrongN || 0)) buzz(); // 틀린 자음·모음을 누른 순간
+  if (r.wrong > (f.wrongN || 0)) buzz(true); // 틀린 자음·모음을 누른 순간
   f.wrongN = r.wrong;
   const was = f.done;
   f.done = r.done;
