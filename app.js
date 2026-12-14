@@ -3,7 +3,7 @@
 /* 새김 — 말씀 암송 웹앱. 모든 데이터는 이 기기의 localStorage에만 저장된다. */
 
 const STORE_KEY = 'saegim.v1';
-const APP_VERSION = '26'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
+const APP_VERSION = '27'; // 나눔 탭 아래에 표시. 새 버전이 적용됐는지 확인하는 용도
 // 단계(box)별 다음 복습까지의 일수. 통과하면 한 단계 올라가고 그 단계의 간격만큼 뒤에 다시 나온다.
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30];
 const MAX_BOX = INTERVALS.length - 1;
@@ -406,7 +406,7 @@ let rec = null;
 
 // 말씀은 언제나 앞에서부터 빈틈없이 채워진다.
 //  f.pos   : 소리 내어 읽어서 채운 글자 수(앞에서부터)
-//  f.typed : 그 뒤에 이어서 적고 있는 글자. 틀린 글자는 받아들이지 않아 다음 글자로 넘어가지 못한다.
+//  f.typed : 그 뒤에 이어서 적고 있는 글자. 틀린 글자는 붉게 보이고, 고쳐야 끝까지 채워진다.
 const versChars = (text) => [...text.normalize('NFC')].filter((c) => !SKIP.test(c));
 
 /* 한글은 자음·모음을 하나씩 눌러 한 글자를 만든다. 만들고 있는 글자가 '맞게 가는 중'인지 자음·모음 단위로 본다. */
@@ -438,57 +438,38 @@ function composingOK(c, target, next) {
   return sameKey(FIN[s.f][0], want);
 }
 
-// 적은 글자를 차례로 살펴, 맞은 글자만 받아들인다. k: 받아들인 글자 수, wrong: 틀린 글자 수, tail: 맨 끝에서 만들고 있는(또는 틀린) 글자
+// 보통 입력칸처럼: 적은 글자가 그 자리에 그대로 보이고(틀리면 붉게), 지우기는 보이는 마지막 글자를 지운다.
+// 돌려주는 값 — marks: 자리마다 on(맞음)/ing(만드는 중)/bad(틀림), lead: 앞에서부터 이어서 맞은 글자 수, wrong: 틀린 글자 수
 function typedWalk(V, pos, typed) {
-  const T = [...typed.normalize('NFC')].filter((c) => !SKIP.test(c) && !DOTS.test(c));
-  let k = 0, wrong = 0, tail = null;
-  T.forEach((c, idx) => {
-    const target = V[pos + k];
-    if (target === undefined) return;
-    if (c === target) { k++; return; }
-    if (idx === T.length - 1) {
-      if (composingOK(c, target, V[pos + k + 1])) tail = { c, cls: 'ing' };
-      else { tail = { c, cls: 'bad' }; wrong++; }
-    } else wrong++;
+  const T = [...typed.normalize('NFC')].filter((c) => !SKIP.test(c) && !DOTS.test(c)).slice(0, Math.max(0, V.length - pos));
+  let lead = 0, wrong = 0, clean = true;
+  const marks = T.map((c, j) => {
+    const target = V[pos + j];
+    if (c === target) { if (clean) lead++; return { c, cls: 'on' }; }
+    clean = false;
+    if (j === T.length - 1 && composingOK(c, target, V[pos + j + 1])) return { c, cls: 'ing' };
+    wrong++;
+    return { c, cls: 'bad' };
   });
-  return { k, wrong, tail };
-}
-
-// 지우기를 누르면, 그동안 눌렀던 틀린 글자를 한꺼번에 비운다(하나씩 다시 나오지 않게).
-// 글자를 만드는 도중에는 입력칸을 건드리지 않는다(자판이 꼬이지 않도록).
-let composingNow = false;
-document.addEventListener('compositionstart', () => { composingNow = true; });
-document.addEventListener('compositionend', () => { composingNow = false; });
-function tidyFollow(e) {
-  const s = ui.session;
-  if (!s || !s.cur || s.cur.mode !== 'read') return;
-  const f = s.cur.follow, input = e.target;
-  const len = [...input.value].length;
-  const deleting = len < (f.rawLen || 0) || String(e.inputType || '').startsWith('delete');
-  if (deleting && !e.isComposing && !composingNow) {
-    const V = versChars(byId(s.queue[0]).text);
-    const w = typedWalk(V, f.pos, input.value);
-    if (w.wrong) input.value = V.slice(f.pos, f.pos + w.k).join('');
-  }
-  f.rawLen = [...input.value].length;
+  return { marks, lead, wrong, right: marks.filter((m) => m.cls === 'on').length };
 }
 
 function followState(text, f) {
   const a = [...text.normalize('NFC')];
   const pos = f.pos || 0;
   const w = typedWalk(versChars(text), pos, f.typed);
-  const at = pos + w.k; // 지금 채울 자리
+  const at = pos + w.marks.length; // 다음에 적을 자리
   let q = 0, html = '';
   a.forEach((c) => {
     if (SKIP.test(c)) { html += esc(c); return; }
-    if (q < at) html += `<span class="on">${esc(c)}</span>`;
-    else if (q === at) {
-      html += w.tail ? `<span class="${w.tail.cls}">${esc(w.tail.c)}</span><i class="fcaret"></i>` : `<i class="fcaret"></i><span>${esc(c)}</span>`;
-    } else html += `<span>${esc(c)}</span>`;
+    if (q === at) html += '<i class="fcaret"></i>';
+    if (q < pos) html += `<span class="on">${esc(c)}</span>`;
+    else if (q < at) { const m = w.marks[q - pos]; html += `<span class="${m.cls}">${esc(m.c)}</span>`; }
+    else html += `<span>${esc(c)}</span>`;
     q++;
   });
   if (at >= q) html += '<i class="fcaret"></i>';
-  return { html, done: q > 0 && at >= q, n: q, wrong: w.wrong };
+  return { html, done: q > 0 && pos + w.right >= q, n: q, wrong: w.wrong };
 }
 
 // 짧은 진동. 안드로이드는 진동, 아이폰은 되는 기기에서만 가벼운 떨림(스위치 햅틱).
@@ -582,7 +563,7 @@ function followHint(f) {
     return heard ? `듣는 중 · ${heard.slice(-28)}` : '듣고 있어요. 말씀을 소리 내어 읽어 보세요. 막히면 이어서 적어도 돼요.';
   }
   const gate = ui.session && !ui.session.free && ui.session.steps.includes('read') ? ' 끝까지 채우면 다음으로 넘어가요.' : '';
-  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요. 틀린 글자는 넘어가지 않아요.' : '말씀을 눌러 그 위에 따라 적어 보세요. 틀린 글자는 넘어가지 않아요.') + gate;
+  return (SR ? '말씀을 눌러 그 위에 따라 적거나, 마이크로 소리 내어 읽어 보세요. 틀린 글자는 붉게 보여요. 지우고 다시 적어 주세요.' : '말씀을 눌러 그 위에 따라 적어 보세요. 틀린 글자는 붉게 보여요. 지우고 다시 적어 주세요.') + gate;
 }
 
 // 입력할 때마다 화면 전체를 다시 그리지 않고(한글 조합이 끊기지 않도록) 글자 색만 바꾼다.
@@ -611,7 +592,7 @@ function updateFollow() {
 
 // 지금까지 맞게 적은 글자를 '채운 글자'로 굳히고 입력칸을 비운다. 그 뒤부터 소리로 이어 간다.
 function settleTyped(text, f) {
-  f.pos += typedWalk(versChars(text), f.pos, f.typed).k;
+  f.pos += typedWalk(versChars(text), f.pos, f.typed).lead;
   f.typed = '';
   f.wrongN = 0;
   const input = $('#follow-in');
@@ -1760,7 +1741,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  if (e.target && e.target.id === 'follow-in') { tidyFollow(e); updateFollow(); }
+  if (e.target && e.target.id === 'follow-in') updateFollow();
 });
 
 window.addEventListener('hashchange', checkHash);
